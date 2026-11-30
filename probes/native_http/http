@@ -1,0 +1,86 @@
+#!/bin/bash
+# usage:
+#   APP=static_roda|inline WORKERS=1 SPINEL_WORKERS=1 ENGINE=native|ruby|yjit T=4 C=64 D=10 ./http
+#   or positional: ./http [APP] [WORKERS] [ENGINE] [SPINEL_WORKERS]
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+APP="${1:-${APP:-static_roda}}"
+WORKERS="${2:-${WORKERS:-1}}"
+ENGINE="${3:-${ENGINE:-native}}"
+SW="${4:-${SPINEL_WORKERS-}}"
+PORT="${PORT:-4592}"
+T="${T:-4}"
+C="${C:-64}"
+D="${D:-10}"
+LOG="$ROOT/build/native_http/bench-server.log"
+mkdir -p "$ROOT/build/native_http"
+
+cleanup() {
+  if [ -n "${pid:-}" ]; then
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+case "$ENGINE" in
+  native)
+    if [ -n "$SW" ]; then
+      LOOP="${LOOP:-}" APP="$APP" PORT="$PORT" WORKERS="$WORKERS" SPINEL_WORKERS="$SW" "$ROOT/build/native_http/server" > "$LOG" 2>&1 &
+    else
+      env -u SPINEL_WORKERS LOOP="${LOOP:-}" APP="$APP" PORT="$PORT" WORKERS="$WORKERS" "$ROOT/build/native_http/server" > "$LOG" 2>&1 &
+    fi
+    ;;
+  ruby)
+    LOOP="${LOOP:-}" APP="$APP" PORT="$PORT" WORKERS="$WORKERS" ruby "$ROOT/probes/native_http/server.rb" > "$LOG" 2>&1 &
+    ;;
+  yjit)
+    LOOP="${LOOP:-}" APP="$APP" PORT="$PORT" WORKERS="$WORKERS" ruby --yjit "$ROOT/probes/native_http/server.rb" > "$LOG" 2>&1 &
+    ;;
+  *)
+    echo "unknown ENGINE=$ENGINE (expected native|ruby|yjit)" >&2
+    exit 2
+    ;;
+esac
+pid=$!
+
+ready=0
+for _ in $(seq 1 100); do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    break
+  fi
+  if curl -sf -o /dev/null "http://127.0.0.1:$PORT/hello/Ada"; then
+    ready=1
+    break
+  fi
+  perl -e 'select(undef,undef,undef,0.05)'
+done
+if [ "$ready" -ne 1 ]; then
+  echo "server failed to start (see $LOG):" >&2
+  cat "$LOG" >&2
+  exit 1
+fi
+
+# Warm-up (3 s)
+wrk -t"$T" -c"$C" -d3s "http://127.0.0.1:$PORT/hello/Ada" > /dev/null 2>&1
+
+# Measure (D s)
+out=$(wrk -t"$T" -c"$C" -d"${D}s" --latency "http://127.0.0.1:$PORT/hello/Ada" 2>&1)
+
+# Sum RSS (KB -> MB) across parent + any forked worker children while still alive
+pids="$pid $(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ')"
+rss_kb=$(ps -o rss= -p $pids 2>/dev/null | awk '{s+=$1} END {printf "%d", s}')
+rss_mb=$(awk -v k="${rss_kb:-0}" 'BEGIN {printf "%.1fMB", k/1024.0}')
+
+cleanup
+trap - EXIT
+
+rps=$(echo "$out" | awk '/Requests\/sec/ {printf "%.0f", $2}')
+p50=$(echo "$out" | awk '$1=="50%" {print $2}')
+p99=$(echo "$out" | awk '$1=="99%" {print $2}')
+extra=$(echo "$out" | awk '/Non-2xx/ {printf " NON2XX=%s", $4} /Socket errors/ {printf " SOCKERR(%s)", $0}')
+sw_label="${SW:-auto}"
+[ "$ENGINE" != "native" ] && sw_label="-"
+printf "%-12s %-6s w=%-2s sw=%-4s wrk-t%sc%s %7s req/s p50=%-8s p99=%-8s rss=%s%s\n" \
+  "$APP" "$ENGINE" "$WORKERS" "$sw_label" "$T" "$C" "$rps" "$p50" "$p99" "$rss_mb" "$extra"
