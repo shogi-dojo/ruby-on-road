@@ -1,0 +1,41 @@
+# Ruby on Road
+
+A blueprint for a modular Ruby web framework built on Roda and Sequel. Develop and test the app on CRuby. Compile its production entry point with Spinel when the app's exercised paths pass the same checks.
+
+## Application layout
+
+The proposed generator owns this initial layout. Application code stays ordinary Ruby.
+
+    app.rb                     # explicit boot and Roda routing tree
+    routes/answers.rb          # feature routes, loaded literally by app.rb
+    models/answer.rb           # optional Sequel model
+    db/migrations/001_answers.rb
+    test/answers_test.rb
+    config.ru                  # Rack host, run the app
+    config.nru                 # NeoRack host, run the same app
+    bin/road                   # development commands
+    bin/server.rb              # production build entry
+    spin.toml                  # declares the server target
+    AGENTS.md                  # edit points and verification commands
+
+Open the database explicitly at server startup. A routing-only test can load a Roda app without opening SQLite. For a worked request, GET /answer matches the answers branch, which reads the seeded row from the Sequel answers dataset and returns its value as plain text. Both server entry points load the same boot file. The first executable example lives in the compatibility probes.
+
+## Components and delivery order
+
+1. Verify Roda routing, SQLite via Sequel, Rack hosting and native compilation independently. Pin the compiler and test the compiled executable. Use explicit requires as in japan_dojo_games/jd, shared runtime checks as in jisho/jb, and isolate any future native bindings as in telethon.rb.
+2. Generate the smallest verified app. Keep boot, routing, persistence and development commands separately loadable. Use SQLite locally and qualify PostgreSQL next. Track migrations in source control. If compatibility needs a patch, reduce it to a reproducer before maintaining a public upstream fork.
+3. Add a browser profile with Tilt/Erubi rendering, Forme forms, encrypted sessions, CSRF protection and Rodauth. Add assets alongside the first rendered UI.
+4. Introduce mail, background jobs and storage as independently enabled features. Use direct NeoRack event handlers for streaming and evaluate WebSockets and SSE when a feature needs them.
+
+The [Roda–Sequel starter](https://github.com/jeremyevans/roda-sequel-stack) supplies the routing and persistence conventions. [Jeremy Evans's libraries](https://github.com/jeremyevans) cover browser features. [Rails](https://github.com/rails/rails) and [Hanakai](https://hanakai.org/status) inform the component boundaries. [Iodine](https://github.com/boazsegev/iodine) hosts Rack and [NeoRack](https://github.com/boazsegev/neorack) apps. Its C reactor handles network I/O outside CRuby's GVL. Spinel's worker count controls a separate experiment in parallel Ruby computation.
+
+## Proposed CLI contract
+
+| Command | Effect |
+| --- | --- |
+| road new PATH | Create the layout above inside a new directory. |
+| road generate route NAME | Create routes/NAME.rb and test/NAME_test.rb and insert one literal require into app.rb. |
+| road generate migration NAME | Create db/migrations/NNN_NAME.rb using the next sequence number. |
+| road doctor --json | Print one JSON object with runtime versions and named checks with status and diagnostic fields. |
+
+Commands are noninteractive. Generator names use lowercase snake case. Preflight all destinations and report conflicting paths before writing. A repeat invocation reports a collision and preserves existing files. Exit 0 indicates success, 1 a collision or failed check, and 2 invalid usage. Generators are planned for the next milestone.
