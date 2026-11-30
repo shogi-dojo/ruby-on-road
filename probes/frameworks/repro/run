@@ -1,0 +1,23 @@
+#!/bin/bash
+# Compile each reproducer with $SPINEL_ROOT/bin/spinel and compare with CRuby.
+# Prints: name, result (match | differs | refused | c-error | runtime-error), first diagnostic.
+here=$(cd "$(dirname "$0")" && pwd)
+spin=${SPINEL_ROOT:-$here/../../../../spinel}/bin/spinel
+out=$here/../../../build/repro/$(basename "${SPINEL_ROOT:-spinel}")
+mkdir -p "$out"
+for src in "$here"/*.rb; do
+  name=$(basename "$src" .rb)
+  expected=$(ruby "$src" 2>&1)
+  rm -f "$out/$name"
+  "$spin" "$src" -o "$out/$name" > "$out/$name.log" 2>&1
+  if [ ! -x "$out/$name" ]; then
+    diag=$(grep -E "^spinel: [^ ]+:[0-9]+:|error:" "$out/$name.log" | head -1 | sed "s|$here/||")
+    case "$diag" in *error:*) result=c-error ;; *) result=refused ;; esac
+  else
+    actual=$("$out/$name" 2>&1); code=$?
+    if [ "$actual" = "$expected" ]; then result=match; diag=""
+    elif [ $code -ne 0 ]; then result=runtime-error; diag=$(echo "$actual" | tail -1)
+    else result=differs; diag="got: $(echo "$actual" | tr '\n' ' ')"; fi
+  fi
+  printf "%-34s %-14s %s\n" "$name" "$result" "$(echo "$diag" | cut -c1-150)"
+done

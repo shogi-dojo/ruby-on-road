@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Spike: compile each framework hello probe with Spinel and compare with CRuby."""
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+OUT = ROOT / "build" / "frameworks"
+SPIN = Path(os.environ.get("SPINEL_ROOT", ROOT.parent / "spinel")).resolve()
+BUDGET = int(os.environ.get("BUDGET", "90"))
+ENV = dict(os.environ, BUNDLE_GEMFILE=str(HERE / "Gemfile"))
+NAMES = sys.argv[1:] or ["rack_plain", "mustermann", "cuba", "syro", "hanami_router", "sinatra", "roda"]
+
+specs = json.loads(subprocess.check_output(["bundle", "exec", "ruby", "-rjson", "-e",
+    'puts Bundler.load.specs.reject { |s| s.name == "bundler" }.map(&:full_gem_path).to_json'],
+    cwd=HERE, env=ENV, text=True))
+# STUBS=dir puts measurement-only stand-ins (for example an empty delegate.rb) first.
+stubs = [os.environ["STUBS"]] if os.environ.get("STUBS") else []
+includes = [a for p in stubs + [p + "/lib" for p in specs] for a in ("-I", p)]
+OUT.mkdir(parents=True, exist_ok=True)
+report = {}
+for name in NAMES:
+    src = HERE / (name + ".rb")
+    expected = subprocess.run(["bundle", "exec", "ruby", src], cwd=HERE, env=ENV,
+                              capture_output=True, text=True).stdout
+    entry = report[name] = {}
+    for mode, flags in (("strict", ["--strict-require"]), ("deferred", ["--strict-require", "--defer-refusals"])):
+        binary, log = OUT / f"{name}-{mode}", OUT / f"{name}-{mode}.log"
+        start = time.monotonic()
+        try:
+            proc = subprocess.run([SPIN / "bin/spinel", *flags, *includes, src, "-o", binary],
+                                  capture_output=True, text=True, timeout=BUDGET)
+            text, status = proc.stdout + proc.stderr, ("built" if proc.returncode == 0 else "refused")
+        except subprocess.TimeoutExpired as e:
+            text, status = (e.stderr or b"").decode() if isinstance(e.stderr, bytes) else (e.stderr or ""), "timeout"
+        log.write_text(text)
+        lines = [l for l in text.splitlines() if l.startswith("spinel: ") and "warning" not in l]
+        result = dict(status=status, seconds=round(time.monotonic() - start, 1),
+                      refusals=[re.sub(r"/\S*/gems/", "", l)[8:] for l in lines if re.match(r"spinel: \S+:\d+", l)])
+        if status != "built":
+            other = [l for l in text.splitlines() if "error:" in l][:3]
+            if other:
+                result["c_errors"] = other
+        if status == "built":
+            run = subprocess.run([binary], capture_output=True, text=True, timeout=15)
+            result.update(status="match" if run.stdout == expected and run.returncode == 0 else "mismatch",
+                          output=run.stdout + run.stderr[-400:])
+        entry[mode] = result
+        if mode == "strict" and status in ("built", "timeout"):
+            break
+print(json.dumps(report, indent=2))
