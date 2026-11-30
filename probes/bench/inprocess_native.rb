@@ -6,6 +6,7 @@ require "cuba"
 require_relative "../frameworks/static_roda/lib/static_roda"
 require_relative "../frameworks/static_roda/lib/static_roda/plugins/default_headers"
 require_relative "../frameworks/static_roda/lib/static_roda/plugins/class_level_routing"
+require_relative "../road/lib/road"
 
 RACK_APP = lambda do |env|
   path = env["PATH_INFO"]
@@ -57,6 +58,12 @@ class StaticRodaClassLevel < StaticRoda
   get("hello", String) { |name| "Hello, #{name}!" }
 end
 
+class RoadHello < Road
+  get "/hello/:name" do |_req, res, name|
+    res.text "Hello, #{name}!"
+  end
+end
+
 def bench(name, seconds)
   env = {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/hello/Ada", "SCRIPT_NAME" => "",
          "QUERY_STRING" => "", "SERVER_NAME" => "localhost", "SERVER_PORT" => "80",
@@ -72,6 +79,7 @@ def bench(name, seconds)
                                when "static_roda" then StaticRodaTree.call(env.dup)
                                when "static_roda-meth" then StaticRodaMethod.call(env.dup)
                                when "static_roda-clr" then StaticRodaClassLevel.call(env.dup)
+                               when "road" then RoadHello.call(env.dup)
                                else RACK_APP.call(env.dup)
                                end
       raise "bad #{status}" unless status == 200
@@ -90,9 +98,11 @@ bench("cuba", 1.0)
 bench("static_roda", 1.0)
 bench("static_roda-meth", 1.0)
 bench("static_roda-clr", 1.0)
+bench("road", 1.0)
 puts "---"
 bench("rack", 3.0)
 bench("cuba", 3.0)
 bench("static_roda", 3.0)
 bench("static_roda-meth", 3.0)
 bench("static_roda-clr", 3.0)
+bench("road", 3.0)

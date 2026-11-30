@@ -6,6 +6,7 @@ require "cuba"
 require_relative "../frameworks/static_roda/lib/static_roda"
 require_relative "../frameworks/static_roda/lib/static_roda/plugins/default_headers"
 require_relative "../frameworks/static_roda/lib/static_roda/plugins/class_level_routing"
+require_relative "../road/lib/road"
 
 APPS = {}
 
@@ -65,3 +66,10 @@ class StaticRodaClassLevel < StaticRoda
   get("hello", String) { |name| "Hello, #{name}!" }
 end
 APPS["static_roda-clr"] = StaticRodaClassLevel
+
+class RoadHello < Road
+  get "/hello/:name" do |_req, res, name|
+    res.text "Hello, #{name}!"
+  end
+end
+APPS["road"] = RoadHello
