@@ -56,3 +56,7 @@ Both probes/app/config.ru and probes/app/config.nru run the same booted Roda app
 The example uses an in-memory database seeded per worker for repeatability. An application should inject its configured database during boot and apply migrations as a separate command. To add a probe route, edit probes/app/app.rb and place its feature logic under probes/app/routes/. Exercise it through both server configs with bin/probe.
 
 For the future generated app, Spinel discovers executable targets in bin/*.rb. A minimal spin.toml contains a package name and version, and `spin build server` selects bin/server.rb. The compiled server target remains gated by a passing integrated route and an HTTP transport.
+
+## Reading the results
+
+See [the measured compatibility matrix](BASELINE.md) for the first run. To keep a new report, redirect the JSON output, for example `bin/probe > report.json`. The command exits nonzero if a CRuby check or a previously verified native SQLite, startup, or CPU check fails. Exploratory compiler failures and timeouts remain visible in the report. Each server binds to loopback and shuts down before the next check begins.

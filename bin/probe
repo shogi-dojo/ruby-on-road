@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Run pinned compatibility fixtures. Keep build logs for each native path."""
+import fcntl
 import json
 import os
 from pathlib import Path
 import platform
+import statistics
 import signal
 import subprocess
 import sys
@@ -37,6 +39,8 @@ def run(args, log, timeout, env=None):
     lines = log.read_text(errors="replace").strip().splitlines()
     diagnostic = next((s for s in lines if "warning:" not in s and
                        any(k in s.lower() for k in ("error", "cannot", "unsupported", "refusal"))), "")
+    if status == "timeout":
+        diagnostic = f"Exceeded {timeout}-second budget"
     return dict(status=status, seconds=round(time.monotonic()-start, 3),
                 diagnostic=diagnostic or (lines[-1] if lines else ""), log=str(log.relative_to(ROOT)))
 
@@ -55,16 +59,49 @@ def compile_probe(source, name, includes, flags=("--strict-require",)):
     return binary, run(args, OUT / (name + ".build.log"), COMPILE_SECONDS)
 
 
+def measure(binary, expected, env, repeats):
+    samples = []
+    for _ in range(repeats):
+        start = time.perf_counter_ns()
+        try:
+            proc = subprocess.run([binary], capture_output=True, env=env, timeout=15)
+        except subprocess.TimeoutExpired:
+            return dict(status="timeout", diagnostic="15-second execution budget")
+        samples.append(round((time.perf_counter_ns()-start) / 1_000_000, 3))
+        if proc.returncode or proc.stdout.decode().strip() != expected:
+            return dict(status="failure", diagnostic=f"exit {proc.returncode}: {proc.stdout!r} {proc.stderr!r}")
+    return dict(status="pass", output=expected, samples_ms=samples, median_ms=statistics.median(samples))
+
+
+def benchmarks(matrix):
+    for name, expected in (("startup", "ok"), ("cpu", "2487672")):
+        source = ROOT / "probes" / (name + ".rb")
+        matrix["ruby/"+name] = verify(["bundle", "exec", "ruby", source], "ruby-"+name, expected)
+        binary, build = compile_probe(source, name, [])
+        result = dict(build=build, status=build["status"])
+        matrix["native/"+name] = result
+        if build["status"] != "pass":
+            continue
+        for workers in ([1, 5] if name == "cpu" else [1]):
+            sample = measure(binary, expected, dict(os.environ, SPINEL_WORKERS=str(workers)), 7)
+            result[f"workers_{workers}"] = sample
+            if sample["status"] != "pass":
+                result["status"] = sample["status"]
+
+
 def main():
-    OUT.mkdir(exist_ok=True)
     if capture(["git", "-C", SPIN, "rev-parse", "HEAD"]) != REV:
         sys.exit("Set SPINEL_ROOT to a checkout at " + REV)
+    compiler_version = capture([SPIN / "bin/spinel", "--version"])
+    if REV[:8] not in compiler_version:
+        sys.exit("Rebuild bin/spinel from the pinned checkout")
     specs = json.loads(capture(["bundle", "exec", "ruby", "-rjson", "-e",
         'puts Bundler.load.specs.to_h { |s| [s.name, [s.version.to_s, s.full_gem_path]] }.to_json']))
     # Spinel supplies its own sqlite3 package. Only expose application gem sources.
     includes = [arg for gem in ("rack", "roda", "sequel", "iodine") for arg in ("-I", specs[gem][1]+"/lib")]
     matrix = {}
     report = dict(platform=platform.platform(), ruby=capture(["ruby", "-v"]), spinel=REV,
+                  compiler=compiler_version,
                   gems={k: v[0] for k, v in specs.items()}, checks=matrix)
     for name, expected in CASES.items():
         source = ROOT / "probes" / (name + ".rb")
@@ -85,9 +122,18 @@ def main():
         result = verify([sys.executable, "probes/http_host.py", binary], "native-webrick", "ok")
         control.update(status=result["status"], run=result)
     matrix["native/webrick"] = control
+    benchmarks(matrix)
     print(json.dumps(report, indent=2))
-    return int(any(v["status"] != "pass" for k, v in matrix.items() if k.startswith("ruby/")))
+    required = {"native/sqlite", "native/cpu", "native/startup"}
+    return int(any(v["status"] != "pass" for k, v in matrix.items()
+                   if k.startswith("ruby/") or k in required))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    OUT.mkdir(exist_ok=True)
+    with (OUT / "probe.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Another probe run is using this checkout")
+        sys.exit(main())
