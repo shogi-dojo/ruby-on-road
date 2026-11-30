@@ -1,0 +1,5 @@
+source "https://rubygems.org"
+gem "rack", "3.2.9"
+gem "roda", "3.110.0"
+gem "sequel", "5.110.0"
+gem "sqlite3", "2.10.2"

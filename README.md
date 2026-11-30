@@ -39,3 +39,12 @@ The [Roda–Sequel starter](https://github.com/jeremyevans/roda-sequel-stack) su
 | road doctor --json | Print one JSON object with runtime versions and named checks with status and diagnostic fields. |
 
 Commands are noninteractive. Generator names use lowercase snake case. Preflight all destinations and report conflicting paths before writing. A repeat invocation reports a collision and preserves existing files. Exit 0 indicates success, 1 a collision or failed check, and 2 invalid usage. Generators are planned for the next milestone.
+
+## Reproduce the probes
+
+Use Ruby 4.0.10, Bundler 4.1.0, Python 3.9+, a C toolchain and SQLite development headers. Follow the upstream [Spinel build instructions](https://github.com/matz/spinel/tree/719eae49) at commit `719eae492d8d52dd29a8b9767ffb9405f66a9784`. Build the compiler and its runtime packages from that checkout. Set SPINEL_ROOT to its absolute directory (default is a sibling checkout named spinel).
+
+    bundle install
+    bin/probe
+
+The JSON report includes compiler and runtime results. Raw logs and binaries live in build/. Compilation has a 30-second budget per fixture. A timeout means the path remains unverified on that machine. Native SQLite uses Spinel's bundled sqlite3 package.
