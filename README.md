@@ -48,3 +48,11 @@ Use Ruby 4.0.10, Bundler 4.1.0, Python 3.9+, a C toolchain and SQLite developmen
     bin/probe
 
 The JSON report includes compiler and runtime results. Raw logs and binaries live in build/. Compilation has a 30-second budget per fixture. A timeout means the path remains unverified on that machine. Native SQLite uses Spinel's bundled sqlite3 package.
+
+### Server fixtures
+
+Both probes/app/config.ru and probes/app/config.nru run the same booted Roda application on Iodine 0.8.7. The NeoRack configuration also maps /stream directly to an event handler. The HTTP checks cover a database-backed GET, a missing route, POST body echo, content type, and graceful shutdown. The native HTTP control uses the pinned Spinel checkout's WEBrick example. Inspect build/*.server.log for listener and worker diagnostics.
+
+The example uses an in-memory database seeded per worker for repeatability. An application should inject its configured database during boot and apply migrations as a separate command. To add a probe route, edit probes/app/app.rb and place its feature logic under probes/app/routes/. Exercise it through both server configs with bin/probe.
+
+For the future generated app, Spinel discovers executable targets in bin/*.rb. A minimal spin.toml contains a package name and version, and `spin build server` selects bin/server.rb. The compiled server target remains gated by a passing integrated route and an HTTP transport.

@@ -15,7 +15,8 @@ SPIN = Path(os.environ.get("SPINEL_ROOT", ROOT.parent / "spinel")).resolve()
 REV = "719eae492d8d52dd29a8b9767ffb9405f66a9784"
 COMPILE_SECONDS = 30
 CASES = {"route": "ok", "sqlite": "42", "sequel_load": "5.110.0",
-         "sequel_adapter": "sqlite", "dataset": "42", "integrated": "42"}
+         "sequel_adapter": "sqlite", "dataset": "42", "integrated": "42",
+         "iodine_load": "0.8.7"}
 
 
 def capture(args):
@@ -48,9 +49,9 @@ def verify(args, name, expected, env=None):
     return result
 
 
-def compile_probe(source, name, includes):
+def compile_probe(source, name, includes, flags=("--strict-require",)):
     binary = OUT / name
-    args = [SPIN / "bin/spinel", "--strict-require", *includes, source, "-o", binary]
+    args = [SPIN / "bin/spinel", *flags, *includes, source, "-o", binary]
     return binary, run(args, OUT / (name + ".build.log"), COMPILE_SECONDS)
 
 
@@ -61,7 +62,7 @@ def main():
     specs = json.loads(capture(["bundle", "exec", "ruby", "-rjson", "-e",
         'puts Bundler.load.specs.to_h { |s| [s.name, [s.version.to_s, s.full_gem_path]] }.to_json']))
     # Spinel supplies its own sqlite3 package. Only expose application gem sources.
-    includes = [arg for gem in ("rack", "roda", "sequel") for arg in ("-I", specs[gem][1]+"/lib")]
+    includes = [arg for gem in ("rack", "roda", "sequel", "iodine") for arg in ("-I", specs[gem][1]+"/lib")]
     matrix = {}
     report = dict(platform=platform.platform(), ruby=capture(["ruby", "-v"]), spinel=REV,
                   gems={k: v[0] for k, v in specs.items()}, checks=matrix)
@@ -73,6 +74,17 @@ def main():
         if build["status"] == "pass":
             result = verify([binary], "native-"+name, expected)
             matrix["native/"+name].update(run=result, status=result["status"])
+    for name in ("config.ru", "config.nru"):
+        matrix["ruby/"+name] = verify([sys.executable, "probes/http_host.py", "probes/app/"+name],
+                                      name, "ok")
+    source = SPIN / "examples/webrick/server.rb"
+    binary, build = compile_probe(source, "webrick", ["-I", specs["webrick"][1]+"/lib"],
+                                  flags=("--defer-refusals",))
+    control = dict(status=build["status"], build=build)
+    if build["status"] == "pass":
+        result = verify([sys.executable, "probes/http_host.py", binary], "native-webrick", "ok")
+        control.update(status=result["status"], run=result)
+    matrix["native/webrick"] = control
     print(json.dumps(report, indent=2))
     return int(any(v["status"] != "pass" for k, v in matrix.items() if k.startswith("ruby/")))
 

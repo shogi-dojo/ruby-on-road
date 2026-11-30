@@ -1,0 +1,5 @@
+require_relative "boot"
+require_relative "stream"
+
+map "/stream", Stream
+run RoadApp
