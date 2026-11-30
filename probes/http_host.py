@@ -28,6 +28,7 @@ def main(config):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     native = Path(config).suffix not in (".ru", ".nru")
+    hello = Path(config).parent.name == "hello"
     command = [config] if native else ["bundle", "exec", "ruby", "-e", 'load Gem.bin_path("iodine","iodine")',
                "--", "-w", "1", "-t", "1", "-b", "127.0.0.1", "-p", str(port), config]
     log = Path("build") / (Path(config).name + ".server.log")
@@ -42,6 +43,8 @@ def main(config):
                 try:
                     if native:
                         check(port, "/", 200, b"Hello, world!\n", content_type="text/plain; charset=utf-8")
+                    elif hello:
+                        check(port, "/", 200, b"Hello, world!")
                     else:
                         check(port, "/", 200, b"ok")
                     break
@@ -49,7 +52,11 @@ def main(config):
                     if time.monotonic() > deadline:
                         raise TimeoutError(log.read_text())
                     time.sleep(.05)
-            if not native:
+            if hello:
+                check(port, "/hello/Ada", 200, b"Hello, Ada!")
+                check(port, "/hello/Grace", 200, b"Hello, Grace!")
+                check(port, "/missing", 404, b"")
+            elif not native:
                 check(port, "/answer", 200, b"42")
                 check(port, "/missing", 404, b"")
                 check(port, "/echo", 200, b"posted body", b"posted body")

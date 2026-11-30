@@ -2,6 +2,14 @@
 
 A blueprint for a modular Ruby web framework built on Roda and Sequel. Develop and test the app on CRuby. Compile its production entry point with Spinel when the app's exercised paths pass the same checks.
 
+## Hello example
+
+examples/hello/app.rb declares Sinatra-style routes on Roda through its class_level_routing plugin. It needs no database. From the repository root, start it with:
+
+    bundle exec iodine -w 1 -t 1 -b 127.0.0.1 -p 4567 examples/hello/config.ru
+
+Then `curl -i http://127.0.0.1:4567/hello/Ada` returns `Hello, Ada!`. Any other name changes the greeting, and an unknown path returns 404. Add a route with one more class-level line, for example `get("bye", String) { |name| "Bye, #{name}!" }`. examples/hello/probe.rb issues the same requests directly without a server. bin/probe runs it on CRuby and as a native executable, and checks the app over HTTP.
+
 ## Application layout
 
 The proposed generator owns this initial layout. Application code stays ordinary Ruby.
@@ -23,7 +31,7 @@ Open the database explicitly at server startup. A routing-only test can load a R
 ## Components and delivery order
 
 1. Verify Roda routing, SQLite via Sequel, Rack hosting and native compilation independently. Pin the compiler and test the compiled executable. Use explicit requires as in japan_dojo_games/jd, shared runtime checks as in jisho/jb, and isolate any future native bindings as in telethon.rb.
-2. Generate the smallest verified app. Keep boot, routing, persistence and development commands separately loadable. Use SQLite locally and qualify PostgreSQL next. Track migrations in source control. If compatibility needs a patch, reduce it to a reproducer before maintaining a public upstream fork.
+2. Generate the smallest verified app. Keep boot, routing, persistence and development commands separately loadable. Use SQLite locally and qualify PostgreSQL next. Track migrations in source control. If compatibility needs a patch, reduce it to a reproducer before maintaining a public upstream fork. Roda is pinned to [shogi-dojo/roda](https://github.com/shogi-dojo/roda/tree/spinel-compat), whose spinel-compat branch loads only the Rack files Roda uses and defines its header constants literally. Roda's own 2,023 core and plugin specs pass on that branch.
 3. Add a browser profile with Tilt/Erubi rendering, Forme forms, encrypted sessions, CSRF protection and Rodauth. Add assets alongside the first rendered UI.
 4. Introduce mail, background jobs and storage as independently enabled features. Use direct NeoRack event handlers for streaming and evaluate WebSockets and SSE when a feature needs them.
 

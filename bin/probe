@@ -89,6 +89,23 @@ def benchmarks(matrix):
                 result["status"] = sample["status"]
 
 
+HELLO_OUTPUT = "200 text/plain Hello, world!\n200 text/plain Hello, Ada!\n" \
+    "200 text/plain Hello, Grace!\n404 text/plain"
+
+
+def hello(matrix, includes):
+    """Sinatra-style example: direct requests on both runtimes, HTTP on CRuby."""
+    source = ROOT / "examples/hello/probe.rb"
+    matrix["ruby/hello"] = verify(["bundle", "exec", "ruby", source], "ruby-hello", HELLO_OUTPUT)
+    binary, build = compile_probe(source, "hello", includes)
+    matrix["native/hello"] = dict(build=build, status=build["status"])
+    if build["status"] == "pass":
+        result = verify([binary], "native-hello", HELLO_OUTPUT)
+        matrix["native/hello"].update(run=result, status=result["status"])
+    matrix["ruby/hello.config.ru"] = verify(
+        [sys.executable, "probes/http_host.py", "examples/hello/config.ru"], "hello.config.ru", "ok")
+
+
 def main():
     if capture(["git", "-C", SPIN, "rev-parse", "HEAD"]) != REV:
         sys.exit("Set SPINEL_ROOT to a checkout at " + REV)
@@ -114,6 +131,7 @@ def main():
     for name in ("config.ru", "config.nru"):
         matrix["ruby/"+name] = verify([sys.executable, "probes/http_host.py", "probes/app/"+name],
                                       name, "ok")
+    hello(matrix, includes)
     source = SPIN / "examples/webrick/server.rb"
     binary, build = compile_probe(source, "webrick", ["-I", specs["webrick"][1]+"/lib"],
                                   flags=("--defer-refusals",))
