@@ -1,0 +1,159 @@
+#!/usr/bin/env ruby
+# A temporary, isolated Vultr VPS for the board PoC load test (docs/server-poc.md).
+#
+#   bin/board-vps up [--snapshot ID]   create the box (or restore a snapshot), write .env.board-vps
+#   bin/board-vps status               show the box and the PoC snapshots
+#   bin/board-vps snapshot             snapshot the box after a deploy, for a quick restore later
+#   bin/board-vps down                 delete the box and its firewall group (snapshots stay)
+#
+# The box is the "$12 server": vhp-1c-2gb-amd (1 AMD vCPU, 2 GB, $12/month, billed hourly)
+# in Warsaw on Debian 13, the same plan family, region and OS as dojo-platform staging.
+# A firewall group admits SSH and the board port from this machine's public IP only.
+# .env.board-vps refuses every other instance in the account, so the deploy and load
+# scripts can never reach staging or production through it.
+#
+#   bin/board-vps up
+#   BOARD_ENV=.env.board-vps bin/board-deploy --install-deps --bind 0.0.0.0
+#   BOARD_ENV=.env.board-vps bin/board-load --target staging --label native
+#   bin/board-vps snapshot && bin/board-vps down
+#
+# Needs vultr-cli configured (~/.vultr-cli.yaml) and the account's SSH key in ~/.ssh.
+require "json"
+require "open3"
+require "net/http"
+require_relative "../tools/staging"
+
+ROOT = File.expand_path("..", __dir__)
+ENV_PATH = File.join(ROOT, ".env.board-vps")
+LABEL = "road-board-poc"
+REGION = ENV.fetch("VPS_REGION", "waw")
+PLAN = ENV.fetch("VPS_PLAN", "vhp-1c-2gb-amd")
+OS_ID = ENV.fetch("VPS_OS", "2625") # Debian 13 x64 (trixie)
+PORT = "18080"
+
+def vultr(*args)
+  out, err, status = Open3.capture3("vultr-cli", *args, "-o", "json")
+  abort "vultr-cli #{args.first(3).join(" ")} failed: #{err.strip[0, 300]}" unless status.success?
+  out.strip.empty? ? {} : JSON.parse(out)
+end
+
+def instances = vultr("instance", "list").fetch("instances", [])
+def poc_instance = instances.find { |i| i["label"] == LABEL }
+
+def public_ip
+  Net::HTTP.get(URI("https://api.ipify.org")).strip.tap { |ip| abort "no public IP" unless ip.match?(/\A\d+\.\d+\.\d+\.\d+\z/) }
+end
+
+def firewall_group
+  groups = vultr("firewall", "group", "list").fetch("firewall_groups", [])
+  found = groups.find { |g| g["description"] == LABEL }
+  return found["id"] if found
+  id = vultr("firewall", "group", "create", "--description", LABEL).dig("firewall_group", "id")
+  ip = public_ip
+  [["22", "ssh"], [PORT, "board"]].each do |port, note|
+    vultr("firewall", "rule", "create", "--id", id, "--ip-type", "v4", "--protocol", "tcp",
+          "--subnet", ip, "--size", "32", "--port", port, "--notes", "#{note} from the load machine")
+  end
+  id
+end
+
+def wait_active(id)
+  300.times do
+    inst = vultr("instance", "get", id).fetch("instance")
+    return inst if inst["status"] == "active" && inst["power_status"] == "running" && inst["main_ip"] != "0.0.0.0"
+    sleep 5
+  end
+  abort "instance #{id} did not become active in 25 minutes"
+end
+
+def wait_ssh(ip)
+  60.times do
+    return if system("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new",
+                     "root@#{ip}", "true", out: File::NULL, err: File::NULL)
+    sleep 5
+  end
+  abort "SSH to #{ip} did not come up in 5 minutes"
+end
+
+def write_env(inst)
+  others = instances.reject { |i| i["id"] == inst["id"] }.map { |i| i["main_ip"] }.reject { |ip| ip.to_s.empty? }
+  File.write(ENV_PATH, <<~ENV)
+    # Written by bin/board-vps up on #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}. Temporary PoC box; delete with bin/board-vps down.
+    INSTANCE_ID=#{inst["id"]}
+    SSH_HOST=#{inst["main_ip"]}
+    SSH_USER=root
+    GUARD='test "$(hostname)" = "#{LABEL}"'
+    REFUSE_HOST=#{others.join(",")}
+    BOARD_URL=http://#{inst["main_ip"]}:#{PORT}
+  ENV
+end
+
+def up(snapshot)
+  if (inst = poc_instance)
+    write_env(inst)
+    puts "#{LABEL} already exists (#{inst["main_ip"]}); wrote #{File.basename(ENV_PATH)}"
+    return
+  end
+  key = vultr("ssh-key", "list").fetch("ssh_keys").first or abort "no SSH key in the Vultr account"
+  source = snapshot ? ["--snapshot", snapshot] : ["--os", OS_ID]
+  created = vultr("instance", "create", "--region", REGION, "--plan", PLAN, *source, "--label", LABEL,
+                  "--host", LABEL, "--ssh-keys", key["id"], "--firewall-group", firewall_group,
+                  "--tags", "road-poc", "--ipv6=false")
+  id = created.dig("instance", "id") or abort "no instance id in #{created.inspect[0, 200]}"
+  puts "creating #{LABEL} (#{PLAN}, #{REGION}, #{snapshot ? "snapshot #{snapshot}" : "Debian 13"}) as #{id}"
+  inst = wait_active(id)
+  wait_ssh(inst["main_ip"])
+  write_env(inst)
+  puts "#{LABEL} is up at #{inst["main_ip"]}; wrote #{File.basename(ENV_PATH)}"
+end
+
+def snapshot
+  inst = poc_instance or abort "no #{LABEL} instance"
+  rev = File.read(File.join(ROOT, "bin/probe"))[/^REV = "(\h{9})/, 1]
+  description = "#{LABEL} spinel-#{rev} #{Time.now.utc.strftime("%Y%m%d")}"
+  snap = vultr("snapshot", "create", "--id", inst["id"], "--description", description).fetch("snapshot")
+  puts "snapshot #{snap["id"]} (#{description}) is being taken; restore with: bin/board-vps up --snapshot #{snap["id"]}"
+  120.times do
+    s = vultr("snapshot", "get", snap["id"]).fetch("snapshot")
+    if s["status"] == "complete"
+      puts "snapshot complete (#{(s["size"].to_i / 1e9).round(1)} GB)"
+      return
+    end
+    sleep 10
+  end
+  puts "snapshot still pending after 20 minutes; check with bin/board-vps status before deleting the box"
+end
+
+def down
+  inst = poc_instance or abort "no #{LABEL} instance"
+  abort "refusing: #{inst["id"]} is not labelled #{LABEL}" unless inst["label"] == LABEL
+  pending = vultr("snapshot", "list").fetch("snapshots", []).select { |s| s["description"].to_s.start_with?(LABEL) && s["status"] != "complete" }
+  abort "a #{LABEL} snapshot is still pending; wait for it first" unless pending.empty?
+  vultr("instance", "delete", inst["id"])
+  puts "deleted #{LABEL} (#{inst["main_ip"]})"
+  group = vultr("firewall", "group", "list").fetch("firewall_groups", []).find { |g| g["description"] == LABEL }
+  if group
+    sleep 10 # the group is detached shortly after the instance is gone
+    _, err, st = Open3.capture3("vultr-cli", "firewall", "group", "delete", group["id"])
+    puts st.success? ? "deleted firewall group #{LABEL}" : "firewall group not deleted yet (#{err.strip[0, 120]}); rerun down later"
+  end
+  File.delete(ENV_PATH) if File.exist?(ENV_PATH)
+end
+
+def status
+  inst = poc_instance
+  puts inst ? "#{LABEL}: #{inst["status"]}/#{inst["power_status"]} #{inst["main_ip"]} #{inst["plan"]} #{inst["region"]}" : "#{LABEL}: none"
+  vultr("snapshot", "list").fetch("snapshots", []).select { |s| s["description"].to_s.start_with?(LABEL) }.each do |s|
+    puts "snapshot #{s["id"]} #{s["status"]} #{(s["size"].to_i / 1e9).round(1)} GB #{s["description"]}"
+  end
+end
+
+case ARGV[0]
+when "up" then up(ARGV[1] == "--snapshot" ? ARGV.fetch(2) : nil)
+when "snapshot" then snapshot
+when "down" then down
+when "status" then status
+else
+  warn "usage: bin/board-vps up [--snapshot ID] | status | snapshot | down"
+  exit 2
+end

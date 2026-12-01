@@ -1,14 +1,15 @@
 # Shared staging access for bin/board-deploy, bin/board-undeploy and bin/board-load.
 #
-# .env.board-staging (gitignored) holds:
+# .env.board-staging (gitignored; BOARD_ENV=path picks another file, such as the
+# .env.board-vps that bin/board-vps writes) holds:
 #   SSH_HOST=<staging VPS address>       SSH_USER=root        SSH_PORT=22
 #   GUARD='test "$(hostname)" = "vultr"' # must pass on the host before anything changes
-#   REFUSE_HOST=<production address>     # never touched, whatever SSH_HOST says
+#   REFUSE_HOST=<production address>     # never touched (comma-separated list allowed)
 #   BOARD_URL=<how k6 reaches the board> # e.g. https://staging-road.example.com
 require "shellwords"
 
 module Staging
-  ENV_FILE = File.expand_path("../.env.board-staging", __dir__)
+  ENV_FILE = File.expand_path(ENV.fetch("BOARD_ENV", ".env.board-staging"), File.expand_path("..", __dir__))
 
   module_function
 
@@ -27,7 +28,8 @@ module Staging
   # Aborts unless the env names a host that is not the refused one.
   def check_target!(env, *required)
     (%w[SSH_HOST REFUSE_HOST] + required).each { |k| abort ".env.board-staging needs #{k}" if env[k].to_s.empty? }
-    abort "SSH_HOST is REFUSE_HOST (production); refusing" if env["SSH_HOST"] == env["REFUSE_HOST"]
+    refused = env["REFUSE_HOST"].split(",").map(&:strip)
+    abort "SSH_HOST is in REFUSE_HOST; refusing" if refused.include?(env["SSH_HOST"])
   end
 
   def ssh(env)
