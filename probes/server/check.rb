@@ -62,8 +62,47 @@ def run_checks(command)
   check "idle socket", "closed=#{waited < 3.5} within_2.5s=#{waited <= 2.5} bytes=#{out.bytesize}"
   out, waited = exchange("GET /hello/A HTTP/1.1\r\nHost:", timeout: 4)
   check "half-sent head", "closed=#{waited < 3.5} bytes=#{out.bytesize}"
+  check "burst of 600 connections", burst(600)
   stop(pid, "sigterm")
   stop(start(command, 2), "sigterm with 2 workers")
+end
+
+# Opens count connections at once (beyond macOS's 128 backlog), then sends one request
+# on each and counts the 200 responses.
+def burst(count)
+  socks = []
+  connected = 0
+  count.times do
+    sock = Socket.new(:INET, :STREAM)
+    begin
+      sock.connect_nonblock(Socket.sockaddr_in(PORT, "127.0.0.1"))
+    rescue IO::WaitWritable, Errno::EINPROGRESS
+    end
+    socks << sock
+  end
+  ok = 0
+  socks.each do |sock|
+    next unless IO.select(nil, [sock], nil, 3)
+    begin
+      sock.connect_nonblock(Socket.sockaddr_in(PORT, "127.0.0.1"))
+    rescue Errno::EISCONN
+    rescue SystemCallError
+      next
+    end
+    connected += 1
+    sock.write("GET /hello/b HTTP/1.1\r\nConnection: close\r\n\r\n")
+  end
+  socks.each do |sock|
+    out = +""
+    while IO.select([sock], nil, nil, 5)
+      chunk = sock.readpartial(4096) rescue break
+      out << chunk
+    end
+    ok += 1 if out.start_with?("HTTP/1.1 200")
+  end
+  "connected=#{connected} ok=#{ok}"
+ensure
+  socks&.each { |s| s.close rescue nil }
 end
 
 def stop(pid, label)

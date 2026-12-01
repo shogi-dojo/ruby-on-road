@@ -24,6 +24,8 @@ class Road
     BODY_TOO_LARGE = "HTTP/1.1 413 Content Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
     MAX_HEAD = 8192
     MAX_BODY = 65536
+    BACKLOG = 1024     # the kernel caps it (somaxconn: 128 on macOS, 4096 on recent Linux)
+    ACCEPT_BATCH = 256 # connections accepted per wake before serving ready sockets
 
     # Parses Content-Length from the head (bytes before head_end), returning 0 when absent.
     # Checks the "ontent-" / "ONTENT-" tails first so GET heads allocate nothing.
@@ -133,11 +135,17 @@ class Road
         next if ready.nil?
         ready[0].each do |io|
           if io == server
-            sock = server.accept_nonblock(exception: false)
-            next if sock == :wait_readable
-            ios << sock
-            bufs[sock.fileno] = +""
-            seen[sock.fileno] = now
+            # Drain the accept queue: one accept per wake lets a connection burst
+            # overflow the listen backlog, and clients then see connect timeouts.
+            accepted = 0
+            while accepted < ACCEPT_BATCH
+              sock = server.accept_nonblock(exception: false)
+              break if sock == :wait_readable
+              ios << sock
+              bufs[sock.fileno] = +""
+              seen[sock.fileno] = now
+              accepted += 1
+            end
             next
           end
           fd = io.fileno
@@ -189,6 +197,7 @@ class Road
     # SIGTERM (systemd stop) exits 0; the parent first passes it on to its workers.
     def run
       server = TCPServer.new(@host, @port)
+      server.listen(BACKLOG)
       $stdout.puts "listening on #{@host}:#{@port} workers=#{@workers} engine=#{RUBY_ENGINE}"
       $stdout.flush
       if @workers > 1
