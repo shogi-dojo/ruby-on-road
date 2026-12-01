@@ -68,7 +68,8 @@ A run stops early when p95 goes over 3 s. The result of a run is the highest ste
 | Target | Box | Notes |
 | --- | --- | --- |
 | `local` | Apple M1 Max, loopback | Smoke and regression only. k6 and the server compete for cores |
-| `staging` | dojo-platform staging VPS (`vultr`): 1 vCPU, about 960 MiB, Linux x86_64 | Shared with the staging shogi, igo and japan-dojo-games services. k6 runs from the workstation |
+| `vps` (primary) | `road-board-poc`: Vultr `vhp-1c-2gb-amd` (1 AMD EPYC Genoa vCPU, 2 GB, $12/month) in Warsaw, Debian 13 | Isolated "$12 server" created by `bin/board-vps`. Kept running until v1.0 performance is settled. k6 runs on a temporary `road-board-loadgen` (`vhp-4c-8gb-amd`, same region, about 0.35 ms away), created for each campaign and deleted after it |
+| `staging` | dojo-platform staging VPS (`vultr`): 1 vCPU, about 960 MiB, Linux x86_64 | Shared with the staging shogi, igo and japan-dojo-games services. Not used while the isolated box exists |
 
 Staging safety:
 
@@ -81,7 +82,7 @@ Staging safety:
 
 Locally:
 
-    $SPINEL_ROOT/bin/spinel --strict-require -I examples/board/spinel examples/board/bin/server.rb -o build/board/server
+    $SPINEL_ROOT/bin/spinel --strict-require examples/board/bin/server.rb -o build/board/server
     BOARD_DB=build/board/local.sqlite3 PORT=8080 build/board/server &
     bin/board-load --label native                                          # users scenario
     bin/board-load --scenario raw --endpoint /api/posts/:id --levels 10000,20000,40000 --label native
@@ -89,6 +90,21 @@ Locally:
 The CRuby run uses the same source on Iodine. Iodine changes the working directory, so pass `BOARD_DB` as an absolute path:
 
     BOARD_DB=$PWD/build/board/local.sqlite3 RUBYOPT=--yjit bundle exec iodine -w 1 -t 1 -b 127.0.0.1 -p 8080 examples/board/config.ru
+
+On the isolated VPS (needs `vultr-cli` configured and the account's SSH key):
+
+    bin/board-vps up                                  # create road-board-poc (or reuse it), write .env.board-vps
+    BOARD_ENV=.env.board-vps bin/board-deploy --install-deps --bind 0.0.0.0 --allow-from "$(curl -s https://api.ipify.org)"
+    bin/board-vps loadgen-up                          # k6 machine next to it; opens the port for it only
+    BOARD_ENV=.env.board-vps bin/board-load --target staging --scenario raw --endpoint /api/posts/:id \
+      --levels 5000,10000,15000,20000,30000 --climb 15 --hold 40 --max-vus 3000 --label native-api
+    BOARD_ENV=.env.board-vps bin/board-load --target staging --levels 500,1000,2000,4000,6000,8000 --label native-users
+    bin/board-vps loadgen-down                        # after every campaign
+    bin/board-vps snapshot                            # optional: image of the deployed box
+    bin/board-vps up --snapshot ID                    # later: restore the box from that image
+    bin/board-vps down                                # when the box is no longer needed
+
+`.env.board-vps` refuses every other instance in the account (staging and production included), and `GUARD` checks the hostname before any change. Vultr's firewall group admits SSH and port 18080 only from this machine and the load generator. Debian's `ufw` gets the same narrow openings. The Spinel build needs Debian's `ruby` for its generators, and `--install-deps` installs it.
 
 On staging, first write `.env.board-staging` (gitignored; the fields are described in `tools/staging.rb`), then:
 
@@ -114,12 +130,21 @@ Add one row per run to the table below.
 
 | Date | Target | Runtime | Workers | Highest passing step (VUs) | req/s at that step | p50 / p95 / p99 | Host CPU p95 | Steal | RSS | First limit hit |
 | --- | --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
-| | | | | | | | | | | |
+| 2026-12-01 | vps | native, `IO.select` loop | 1 | 2,000 | 1,162 | 0.7 / 1.1 / 1.6 ms | 58% | 0% | 6–8 MB | CPU (94% at 4,000 VUs, p95 1.8 ms) |
+| 2026-12-01 | vps | native, epoll | 1 | 8,000 (12,000 in one stepped run) | 4,653 | 0.4 / 2.4 / 5.2 ms | 45% | 0% | 242 MB peak | Memory: the unit's 256 MB cap at 12,000 connections (p95 2.5–4.4 s) |
+| 2026-12-01 | vps | native, epoll + raw descriptors | 1 | 16,000 | 9,275 | 0.5 / 35.7 / 104 ms | 77% | 0% | 82 MB peak | CPU (97% at 20,000 VUs, p95 256 ms, 0 errors) |
 
 Raw throughput:
 
 | Date | Target | Runtime | Endpoint | Highest passing rate (req/s) | p95 |
 | --- | --- | --- | --- | ---: | ---: |
+| 2026-12-01 | vps | native, `IO.select` loop | `/health` | 10,000 (37.7k delivered at the 40k step, p95 1.1 ms, failing only on CPU) | 0.3 ms |
+| 2026-12-01 | vps | native, epoll + raw descriptors | `/health` | 40,000 (65% CPU) | 1.0 ms |
+| 2026-12-01 | vps | MummyNG 0.7.0-dojo.1, 1 worker | `/hello/Ada` | 30,000 (33k delivered at the 40k step, p95 21.5 ms) | 4.7 ms |
+| 2026-12-01 | vps | native, `IO.select` loop | `/api/posts/:id` | 10,000 (27.8k delivered at the 30k step) | 0.3 ms |
+| 2026-12-01 | vps | native, epoll + raw descriptors | `/api/posts/:id` | 20,000 (27.4k delivered at the 30k step) | 1.0 ms |
+| 2026-12-01 | vps | native, `IO.select` loop | `/` | 6,000 | 0.5 ms |
+| 2026-12-01 | vps | native, epoll + raw descriptors | `/` | 8,000 (12k delivered at 88% CPU, p95 1.0 ms) | 0.5 ms |
 | 2026-12-01 | local | native, 1 worker | `/api/posts/:id` | 40,000 (49k delivered at the 60k step) | 3.8 ms |
 | 2026-12-01 | local | CRuby 4.0.10 + YJIT, Iodine `-w 1 -t 1` | `/api/posts/:id` | 20,000 (40k delivered at the 60k step) | 0.4 ms |
 | 2026-12-01 | local | native, 1 worker | `/` | 20,000 in the first run, 10,000 in a rerun (17–22k delivered) | 3.5 ms |
@@ -139,18 +164,31 @@ Setup: Apple M1 Max, Spinel `300660eb1`, 10,000 seeded posts, and k6 2.3 with up
 
   RSS is 6–8 MB native against about 74 MB on CRuby.
 - **Accepting one connection per wake starved new connections under load.** With 2,000 connections, native `/api` stalled at 22k req/s with connect timeouts. `Road::Server` now drains up to 256 pending accepts per wake and asks for a 1,024 backlog. After that change it delivers 40k (passing) to 49k with no errors.
-- **SQLite pulled in the threaded runtime.** The sqlite3 package creates a `Mutex` for fork tracking, and any `Mutex` links Spinel's threaded runtime. That costs 3% on `/health`, 13% on `/api` and 25% on `/`. `examples/board/spinel/sqlite3/fork_safety.rb` shadows it in native builds. This is safe because the board never shares a connection across `fork`.
-- **`IO.select` is `poll()` in Spinel**, rebuilt on every call, so each pass costs O(open connections). This did not limit the 2,000-connection runs, but the 4,000+ VU users scenario on staging may show it. An epoll/kqueue poller is the next server step if it does.
+- **SQLite pulled in the threaded runtime.** The sqlite3 package creates a `Mutex` for fork tracking, and any `Mutex` links Spinel's threaded runtime. That costs 3% on `/health`, 13% on `/api` and 25% on `/`. The board first shadowed it in native builds. It now uses `Road::SQLite` (`lib/road/sqlite.rb`), which calls libsqlite3 through FFI and never loads the package.
+- **`IO.select` is `poll()` in Spinel**, rebuilt on every call, so each pass costs O(open connections). This did not limit the 2,000-connection local runs. On the VPS it did, and the server now polls with epoll/kqueue (see the VPS findings).
+
+## VPS findings (2026-12-01)
+
+Setup: `road-board-poc` (Vultr `vhp-1c-2gb-amd`, 1 AMD EPYC Genoa vCPU, 2 GB, Debian 13, Warsaw), Spinel `300660eb1` built with gcc 14 on the box, `WORKERS=1`, `MemoryMax=256M`, 10,000 seeded posts. k6 2.3 ran on `road-board-loadgen` (4 vCPU, same region, 0.35 ms away). Raw steps climb 15 s and hold 40 s; users steps climb 30–60 s and hold 60 s. The host is judged over SSH: CPU and steal from `/proc/stat`, MemAvailable, and kernel OOM lines. No run had a single failed request, and CPU steal stayed at 0–1%. Every step that failed, failed on the 80% host-CPU rule or the memory cap, never on latency or errors, until the box was saturated.
+
+Three changes, each measured on the box:
+
+1. **`IO.select` was the bottleneck.** `perf` at 20k req/s on `/health` put about 27% of all CPU in the kernel's `poll()` path (`tcp_poll`, `sock_poll`, `fdget`, wait-queue add and remove) and about 2% in Road. Spinel's `IO.select` is `poll()` over every open socket on every wake. `lib/road/transport.rb` now polls with epoll on Linux and kqueue on macOS through Spinel FFI (`ffi_source` + `ffi_func`), and CRuby keeps `IO.select`. Host CPU at 20k req/s on `/health` fell from 93% to 56%, and the users scenario went from 2,000 to 8,000–12,000 VUs.
+2. **Spinel's IO objects cost about 20 KB per connection.** Each socket kept a 16 KB read buffer (`SP_IO_RBUF_MIN`) and a stdio `FILE`. At 12,000 keep-alive connections the worker reached 242 MB and the unit hit its 256 MB cap 47,000 times; the reclaim stalls pushed p95 to 2.5–4.4 s with the CPU at 70%. The native transport now accepts, reads and sends on raw nonblocking descriptors (`accept4`, `read`, `send` with `MSG_NOSIGNAL`), returning bytes through `:binstr`. 8,000 open connections now take 7 MB locally (3.7 MB idle), and the worker peaked at 82 MB at 20,000 VUs. The users scenario passes at 16,000 VUs.
+3. **The sqlite3 package's emulated C API.** A local profile of `/` showed about 13% in `sp_cext_sweep_handles`, `sp_cext_mark_roots` and friends: every value that crosses the package's C API is a handle that each garbage collection walks. `Road::SQLite` (`lib/road/sqlite.rb`) calls libsqlite3 directly through FFI with typed `bind_int`/`bind_text`/`step`/`int`/`text`, and wraps the sqlite3 gem on CRuby. Locally (wrk, 64 connections, interleaved A/B on a loaded machine) `/` went from 23–26k to 33–43k req/s and `/api` from 63–69k to 58–78k. The board now compiles with no refusals, into an 857 KB binary instead of 1.8 MB, and needs no `fork_safety` shadow. Not yet measured on the box.
+
+**Against MummyNG on the same box.** `bin/board-mummy` builds the MummyNG hello (`probes/bench/mummy_hello.nim`, Nim 2.4.2, `--mm:orc --threads:on -d:release`, one worker thread) and runs it in place of the board on the same port. MummyNG passes 30,000 req/s and delivers 33k at the 40k step, with p95 at 21.5 ms and the CPU at 84%: its event-loop thread hands every request to a worker thread, which costs a context switch on one vCPU. Road on epoll passes 40,000 req/s at 65–74% CPU with p95 at 1.0–1.3 ms, and delivers 37k at the 50k step, where the load generator rather than the server ran short. At 20,000 req/s Road uses 51–56% CPU against MummyNG's 71–75%. With the default 1,024-descriptor limit MummyNG exits ("Maximum number of descriptors is exhausted"), so it runs with `LimitNOFILE=65536`, the board's own limit.
+
+**Still open.** The board's cgroup (process plus kernel socket buffers and page cache) peaked at 272 MiB at 20,000 VUs and met its 256 MB cap 23,000 times, although the process itself peaked at 82 MB. `/` and `/api` are now limited by CPU in rendering and SQLite. The CRuby comparison on the box and `WORKERS=2` have not run yet.
 
 ## Optimizations to try after the first run
 
 Make one change at a time, rerun the same scenario, and record the delta:
 
 1. Cache the rendered `/` for one second, invalidated by `POST /posts`. This is the video's first change.
-2. SQLite pragmas: `synchronous=NORMAL`, `cache_size`, `mmap_size`.
-3. Prepare statements once per worker instead of per request.
-4. Use `WORKERS=2` on 1 vCPU, which overlaps fsync with request work.
-5. Enable keep-alive and compression at the nginx edge.
+2. SQLite pragmas: `cache_size`, `mmap_size`. Locally, `locking_mode=EXCLUSIVE` and `mmap_size` made no measurable difference to `/` or `/api`. `synchronous=NORMAL` and prepared statements per worker are already in place.
+3. Use `WORKERS=2` on 1 vCPU, which overlaps fsync with request work.
+4. Enable keep-alive and compression at the nginx edge.
 
 ## Out of scope for M0
 
