@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Run pinned compatibility fixtures. Keep build logs for each native path."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import platform
+import statistics
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "build"
+SPIN = Path(os.environ.get("SPINEL_ROOT", ROOT.parent / "spinel")).resolve()
+REV = "719eae492d8d52dd29a8b9767ffb9405f66a9784"
+COMPILE_SECONDS = 30
+CASES = {"route": "ok", "sqlite": "42", "sequel_load": "5.110.0",
+         "sequel_adapter": "sqlite", "dataset": "42", "integrated": "42",
+         "iodine_load": "0.8.7"}
+
+
+def capture(args):
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def run(args, log, timeout, env=None):
+    start = time.monotonic()
+    with log.open("w") as output:
+        proc = subprocess.Popen(args, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
+                                start_new_session=True, env=env)
+        try:
+            status = "pass" if proc.wait(timeout=timeout) == 0 else "failure"
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            status = "timeout"
+    lines = log.read_text(errors="replace").strip().splitlines()
+    diagnostic = next((s for s in lines if "warning:" not in s and
+                       any(k in s.lower() for k in ("error", "cannot", "unsupported", "refusal"))), "")
+    if status == "timeout":
+        diagnostic = f"Exceeded {timeout}-second budget"
+    return dict(status=status, seconds=round(time.monotonic()-start, 3),
+                diagnostic=diagnostic or (lines[-1] if lines else ""), log=str(log.relative_to(ROOT)))
+
+
+def verify(args, name, expected, env=None):
+    log = OUT / (name + ".log")
+    result = run(args, log, 15, env)
+    if result["status"] == "pass" and log.read_text().strip() != expected:
+        result.update(status="failure", diagnostic="output differs from " + repr(expected))
+    return result
+
+
+def compile_probe(source, name, includes, flags=("--strict-require",)):
+    binary = OUT / name
+    args = [SPIN / "bin/spinel", *flags, *includes, source, "-o", binary]
+    return binary, run(args, OUT / (name + ".build.log"), COMPILE_SECONDS)
+
+
+def measure(binary, expected, env, repeats):
+    samples = []
+    for _ in range(repeats):
+        start = time.perf_counter_ns()
+        try:
+            proc = subprocess.run([binary], capture_output=True, env=env, timeout=15)
+        except subprocess.TimeoutExpired:
+            return dict(status="timeout", diagnostic="15-second execution budget")
+        samples.append(round((time.perf_counter_ns()-start) / 1_000_000, 3))
+        if proc.returncode or proc.stdout.decode().strip() != expected:
+            return dict(status="failure", diagnostic=f"exit {proc.returncode}: {proc.stdout!r} {proc.stderr!r}")
+    return dict(status="pass", output=expected, samples_ms=samples, median_ms=statistics.median(samples))
+
+
+def benchmarks(matrix):
+    for name, expected in (("startup", "ok"), ("cpu", "2487672")):
+        source = ROOT / "probes" / (name + ".rb")
+        matrix["ruby/"+name] = verify(["bundle", "exec", "ruby", source], "ruby-"+name, expected)
+        binary, build = compile_probe(source, name, [])
+        result = dict(build=build, status=build["status"])
+        matrix["native/"+name] = result
+        if build["status"] != "pass":
+            continue
+        for workers in ([1, 5] if name == "cpu" else [1]):
+            sample = measure(binary, expected, dict(os.environ, SPINEL_WORKERS=str(workers)), 7)
+            result[f"workers_{workers}"] = sample
+            if sample["status"] != "pass":
+                result["status"] = sample["status"]
+
+
+HELLO_OUTPUT = "200 text/plain Hello, world!\n200 text/plain Hello, Ada!\n" \
+    "200 text/plain Hello, Grace!\n404 text/plain"
+
+
+def hello(matrix, includes):
+    """Sinatra-style example: direct requests on both runtimes, HTTP on CRuby."""
+    source = ROOT / "examples/hello/probe.rb"
+    matrix["ruby/hello"] = verify(["bundle", "exec", "ruby", source], "ruby-hello", HELLO_OUTPUT)
+    binary, build = compile_probe(source, "hello", includes)
+    matrix["native/hello"] = dict(build=build, status=build["status"])
+    if build["status"] == "pass":
+        result = verify([binary], "native-hello", HELLO_OUTPUT)
+        matrix["native/hello"].update(run=result, status=result["status"])
+    matrix["ruby/hello.config.ru"] = verify(
+        [sys.executable, "probes/http_host.py", "examples/hello/config.ru"], "hello.config.ru", "ok")
+
+
+def main():
+    if capture(["git", "-C", SPIN, "rev-parse", "HEAD"]) != REV:
+        sys.exit("Set SPINEL_ROOT to a checkout at " + REV)
+    compiler_version = capture([SPIN / "bin/spinel", "--version"])
+    if REV[:8] not in compiler_version:
+        sys.exit("Rebuild bin/spinel from the pinned checkout")
+    specs = json.loads(capture(["bundle", "exec", "ruby", "-rjson", "-e",
+        'puts Bundler.load.specs.to_h { |s| [s.name, [s.version.to_s, s.full_gem_path]] }.to_json']))
+    # Spinel supplies its own sqlite3 package. Only expose application gem sources.
+    includes = [arg for gem in ("rack", "roda", "sequel", "iodine") for arg in ("-I", specs[gem][1]+"/lib")]
+    matrix = {}
+    report = dict(platform=platform.platform(), ruby=capture(["ruby", "-v"]), spinel=REV,
+                  compiler=compiler_version,
+                  gems={k: v[0] for k, v in specs.items()}, checks=matrix)
+    for name, expected in CASES.items():
+        source = ROOT / "probes" / (name + ".rb")
+        matrix["ruby/"+name] = verify(["bundle", "exec", "ruby", source], "ruby-"+name, expected)
+        binary, build = compile_probe(source, name, includes)
+        matrix["native/"+name] = dict(build=build, status=build["status"])
+        if build["status"] == "pass":
+            result = verify([binary], "native-"+name, expected)
+            matrix["native/"+name].update(run=result, status=result["status"])
+    for name in ("config.ru", "config.nru"):
+        matrix["ruby/"+name] = verify([sys.executable, "probes/http_host.py", "probes/app/"+name],
+                                      name, "ok")
+    hello(matrix, includes)
+    source = SPIN / "examples/webrick/server.rb"
+    binary, build = compile_probe(source, "webrick", ["-I", specs["webrick"][1]+"/lib"],
+                                  flags=("--defer-refusals",))
+    control = dict(status=build["status"], build=build)
+    if build["status"] == "pass":
+        result = verify([sys.executable, "probes/http_host.py", binary], "native-webrick", "ok")
+        control.update(status=result["status"], run=result)
+    matrix["native/webrick"] = control
+    benchmarks(matrix)
+    print(json.dumps(report, indent=2))
+    required = {"native/sqlite", "native/cpu", "native/startup"}
+    return int(any(v["status"] != "pass" for k, v in matrix.items()
+                   if k.startswith("ruby/") or k in required))
+
+
+if __name__ == "__main__":
+    OUT.mkdir(exist_ok=True)
+    with (OUT / "probe.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Another probe run is using this checkout")
+        sys.exit(main())

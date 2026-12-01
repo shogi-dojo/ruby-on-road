@@ -1,0 +1,132 @@
+# frozen_string_literal: true
+
+require "stringio"
+require_relative "lib/road"
+
+class ProbeApp < Road
+  get "/" do |_req, res|
+    res.text "root"
+  end
+
+  get "/hello/:name" do |_req, res, name|
+    res.text "Hello, #{name}!"
+  end
+
+  get "/greet" do |req, res|
+    q = req.query
+    res.text "#{q["greeting"] || "Hello"}, #{q["name"] || "world"}!"
+  end
+
+  get "/users/:uid/posts/:pid" do |_req, res, uid, pid|
+    res.text "user=#{uid} post=#{pid}"
+  end
+
+  get "/hdr" do |req, res|
+    res["x-echo"] = req.header("x-token") || "none"
+    res.text "tok=#{req.header("X-Token") || "none"}"
+  end
+
+  post "/echo" do |req, res|
+    res.text req.body
+  end
+
+  # Static vs :param priority and backtracking
+  get "/items/new" do |_req, res|
+    res.text "static:new"
+  end
+
+  get "/items/special/edit" do |_req, res|
+    res.text "static:special/edit"
+  end
+
+  get "/items/:id" do |req, res, id|
+    res.text "param:id=#{id} named=#{req.param("id")}"
+  end
+
+  get "/items/:item_id/detail" do |req, res, item_id|
+    res.text "param:item_id=#{item_id} named=#{req.param("item_id")}"
+  end
+
+  # 4+ parameters (no 3-param cap)
+  get "/org/:org/team/:team/repo/:repo/pr/:pr/file/:file" do |req, res|
+    p = req.params
+    res.text "5p:#{p[0]}/#{p[1]}/#{p[2]}/#{p[3]}/#{p[4]} named=#{req.param("org")}:#{req.param("file")}"
+  end
+
+  # Trailing slash distinction
+  get "/trail" do |_req, res|
+    res.text "no-slash"
+  end
+
+  get "/trail/" do |_req, res|
+    res.text "with-slash"
+  end
+
+  # Trailing *splat catch-all with static sibling
+  get "/files/latest" do |_req, res|
+    res.text "latest-file"
+  end
+
+  get "/files/*path" do |req, res, path|
+    res.text "splat:#{path} named=#{req.param("path")}"
+  end
+end
+
+def show_serve(label, method, path, query = "", head = "", body = "")
+  raw = ProbeApp.serve(method, path, query, head, body, +"")
+  sep = raw.index("\r\n\r\n")
+  head_part = raw[0, sep]
+  body_part = raw[sep + 4, raw.bytesize - sep - 4]
+  first_line = head_part[0, head_part.index("\r\n")]
+  allow = nil
+  head_part.split("\r\n").each do |line|
+    allow = line if line.start_with?("allow:") || line.start_with?("x-echo:")
+  end
+  extra = allow ? " [#{allow}]" : ""
+  puts "#{label}: #{first_line}#{extra} | #{body_part}"
+end
+
+# 14 original cases (must remain unchanged)
+show_serve("serve GET /hello/Ada", "GET", "/hello/Ada")
+show_serve("serve GET /hello/Grace", "GET", "/hello/Grace")
+show_serve("serve GET /missing", "GET", "/missing")
+show_serve("serve GET /greet", "GET", "/greet", "greeting=Hi+there%21&name=Alan")
+show_serve("serve GET /users/42/posts/7", "GET", "/users/42/posts/7")
+show_serve("serve GET /hdr", "GET", "/hdr", "", "Host: localhost\r\nX-Token:  secret-123 ")
+show_serve("serve POST /echo", "POST", "/echo", "", "Content-Length: 7", "hi road")
+show_serve("serve DELETE /echo", "DELETE", "/echo")
+
+def show_rack(label, env)
+  status, headers, parts = ProbeApp.call(env)
+  body = +""
+  parts.each { |p| body << p }
+  extra = headers["allow"] ? " [allow: #{headers["allow"]}]" : (headers["x-echo"] ? " [x-echo: #{headers["x-echo"]}]" : "")
+  puts "#{label}: #{status}#{extra} | #{body}"
+end
+
+show_rack("rack GET /hello/Ada", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/hello/Ada", "QUERY_STRING" => ""})
+show_rack("rack GET /missing", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/missing", "QUERY_STRING" => ""})
+show_rack("rack GET /greet", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/greet", "QUERY_STRING" => "greeting=Hey&name=Ada"})
+show_rack("rack GET /hdr", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/hdr", "QUERY_STRING" => "", "HTTP_X_TOKEN" => "rack-tok"})
+show_rack("rack POST /echo", {"REQUEST_METHOD" => "POST", "PATH_INFO" => "/echo", "QUERY_STRING" => "", "rack.input" => StringIO.new("rack body")})
+show_rack("rack DELETE /echo", {"REQUEST_METHOD" => "DELETE", "PATH_INFO" => "/echo", "QUERY_STRING" => ""})
+
+# Segment tree cases: root, 4+ params, static-vs-param priority, backtracking, 404 vs 405, trailing slashes, *splat
+show_serve("tree GET /", "GET", "/")
+show_serve("tree GET /items/new (static wins)", "GET", "/items/new")
+show_serve("tree GET /items/42 (param)", "GET", "/items/42")
+show_serve("tree GET /items/new/detail (backtrack deeper)", "GET", "/items/new/detail")
+show_serve("tree GET /items/special (backtrack intermediate)", "GET", "/items/special")
+show_serve("tree GET /items/special/edit (static deep)", "GET", "/items/special/edit")
+show_serve("tree POST /items/new (405 on static)", "POST", "/items/new")
+show_serve("tree POST /items/42 (405 on param)", "POST", "/items/42")
+show_serve("tree GET /items/42/unknown (404)", "GET", "/items/42/unknown")
+show_serve("tree GET 5 params", "GET", "/org/acme/team/core/repo/road/pr/12/file/main.rb")
+show_serve("tree GET /trail", "GET", "/trail")
+show_serve("tree GET /trail/", "GET", "/trail/")
+show_serve("tree GET /hello/ (trailing slash 404)", "GET", "/hello/")
+show_serve("tree GET /hello/Ada/ (trailing slash 404)", "GET", "/hello/Ada/")
+show_serve("tree GET /files/latest (static over splat)", "GET", "/files/latest")
+show_serve("tree GET /files/a/b/c.txt (splat)", "GET", "/files/a/b/c.txt")
+show_serve("tree GET /files/ (empty splat)", "GET", "/files/")
+show_rack("rack 5 params", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/org/g/team/t/repo/r/pr/9/file/a.rb", "QUERY_STRING" => ""})

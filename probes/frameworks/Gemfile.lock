@@ -1,0 +1,74 @@
+GIT
+  remote: https://github.com/shogi-dojo/roda.git
+  revision: a1bcaf4c4816267603d009d65ce9a4f3296b71d3
+  ref: a1bcaf4c4816267603d009d65ce9a4f3296b71d3
+  specs:
+    roda (3.110.0)
+      rack
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    base64 (0.3.0)
+    csv (3.3.7)
+    cuba (4.0.3)
+      rack (>= 3.0.0)
+      rack-session (>= 2.0.0)
+    hanami-router (3.0.1)
+      csv (~> 3.3)
+      mustermann (~> 3.1)
+      rack (>= 2.2.16)
+    logger (1.7.0)
+    mustermann (3.1.1)
+    rack (3.2.9)
+    rack-protection (4.2.2)
+      base64 (>= 0.1.0)
+      logger (>= 1.6.0)
+      rack (>= 3.0.0, < 4)
+    rack-session (2.1.2)
+      base64 (>= 0.1.0)
+      rack (>= 3.0.0)
+    seg (1.2.0)
+    sinatra (4.2.2)
+      logger (>= 1.6.0)
+      mustermann (~> 3.0)
+      rack (>= 3.0.0, < 4)
+      rack-protection (= 4.2.2)
+      rack-session (>= 2.0.0, < 3)
+      tilt (~> 2.0)
+    syro (3.2.1)
+      rack (>= 1.6.0)
+      seg
+    tilt (2.9.0)
+
+PLATFORMS
+  arm64-darwin-24
+  ruby
+
+DEPENDENCIES
+  cuba
+  hanami-router
+  mustermann
+  rack (= 3.2.9)
+  roda!
+  sinatra
+  syro
+
+CHECKSUMS
+  base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
+  csv (3.3.7) sha256=15a3f16f6628da8664d455eb634e7f22031bcf53044923caf56975109e71b9f8
+  cuba (4.0.3) sha256=c67e3bc476719518cfbc5002273a8a9480a9f86a375ab0ce5c95aacfc7e24589
+  hanami-router (3.0.1) sha256=529d1bac93cbd842a2e0b7f916e0a19c9dcf269425ff281f53d060ec14a7ef0d
+  logger (1.7.0) sha256=196edec7cc44b66cfb40f9755ce11b392f21f7967696af15d274dde7edff0203
+  mustermann (3.1.1) sha256=4c6170c7234d5499c345562ba7c7dfe73e1754286dcc1abb053064d66a127198
+  rack (3.2.9) sha256=8235c1d08f0c461bedcff4413bbeba888173e5b09e1332ae951c98f0ee460dcc
+  rack-protection (4.2.2) sha256=0e75764dae462c4041544452ce568bb1f1ced556b791cd32ac479d0781065a99
+  rack-session (2.1.2) sha256=595434f8c0c3473ae7d7ac56ecda6cc6dfd9d37c0b2b5255330aa1576967ffe8
+  roda (3.110.0)
+  seg (1.2.0) sha256=891f8d8a1352abed3a21e217d5ace11b6c3b75554802d9a8cde5cdd36054f70e
+  sinatra (4.2.2) sha256=3a0e63c600eb65d7ad6fa0d597a9533f2870d1862cc63ab7b0f7f0ad449ad42f
+  syro (3.2.1) sha256=7781689186e1fed8dc1427b3d7fdd7eabc95a61c27b7db8da922b940fd5d830f
+  tilt (2.9.0) sha256=da5735d0280bba96e9a91041bb14aee435ccad5c17b0fa519249ae543d9aa3a5
+
+BUNDLED WITH
+  4.1.0

@@ -1,0 +1,96 @@
+diff -ruN cuba-4.0.3/lib/cuba.rb cuba-4.0.3/lib/cuba.rb
+--- cuba-4.0.3/lib/cuba.rb	2026-11-30 07:11:55
++++ cuba-4.0.3/lib/cuba.rb	2026-11-30 07:32:08
+@@ -1,6 +1,14 @@
+-require "delegate"
+-require "rack"
+-require "rack/session"
++if RUBY_ENGINE == "spinel"
++  # Load only what Cuba's core uses: Spinel compiles every literal require,
++  # and rack/builder (binding) and rack/session (DelegateClass) are refused.
++  require "rack/constants"
++  require "rack/request"
++  require "rack/utils"
++else
++  require "delegate"
++  require "rack"
++  require "rack/session"
++end
+ 
+ class Cuba
+   SLASH   = "/".freeze
+@@ -87,20 +95,35 @@
+     @prototype = nil
+   end
+ 
+-  def self.app
+-    @app ||= Rack::Builder.new
+-  end
++  if RUBY_ENGINE == "spinel"
++    # No Rack::Builder: the app is the Cuba instance itself, without middleware.
++    def self.use(middleware, *args, **kwargs, &block)
++      raise NotImplementedError, "Cuba.use needs Rack::Builder, which Spinel does not compile"
++    end
+ 
+-  def self.use(middleware, *args, **kwargs, &block)
+-    app.use(middleware, *args, **kwargs, &block)
+-  end
++    def self.define(&block)
++      @prototype = new(&block)
++    end
+ 
+-  def self.define(&block)
+-    app.run new(&block)
+-  end
++    def self.prototype
++      @prototype ||= new
++    end
++  else
++    def self.app
++      @app ||= Rack::Builder.new
++    end
+ 
+-  def self.prototype
+-    @prototype ||= app.to_app
++    def self.use(middleware, *args, **kwargs, &block)
++      app.use(middleware, *args, **kwargs, &block)
++    end
++
++    def self.define(&block)
++      app.run new(&block)
++    end
++
++    def self.prototype
++      @prototype ||= (app.run(new) unless @app); app.to_app
++    end
+   end
+ 
+   def self.call(env)
+@@ -119,7 +142,12 @@
+   end
+ 
+   def self.deepclone(obj)
+-    Marshal.load(Marshal.dump(obj))
++    if RUBY_ENGINE == "spinel"
++      # No Marshal of classes in Spinel: copy the settings Hash and its Hash values.
++      obj.to_h { |key, value| [key, value.is_a?(Hash) ? value.dup : value] }
++    else
++      Marshal.load(Marshal.dump(obj))
++    end
+   end
+ 
+   def self.inherited(child)
+@@ -157,7 +185,12 @@
+     # of this whole `call!` method will be the
+     # rack response tuple, which is exactly what we want.
+     catch(:halt) do
+-      instance_eval(&@blk)
++      if RUBY_ENGINE == "spinel"
++        # Spinel cannot run a stored block with another self; apps define #route.
++        route
++      else
++        @blk ? instance_eval(&@blk) : route
++      end
+ 
+       not_found
+       res.finish
