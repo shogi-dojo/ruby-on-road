@@ -37,11 +37,6 @@ class BenchHandler
     @env_path = ENV["PATH_MODE"] == "env"
   end
 
-  # Only Road reads request headers; the others skip slicing the head.
-  def needs_head
-    @app == "road"
-  end
-
   def respond(method, target, head, body, out)
     return RoadHelloApp.handler.respond(method, target, head, body, out) if @app == "road"
     q = target.index("?")

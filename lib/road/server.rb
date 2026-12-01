@@ -1,21 +1,19 @@
 # Road::Server: a plain-Ruby HTTP/1.1 keep-alive server for CRuby and Spinel native.
 #
 # One event loop per process, never a Thread, so Spinel links its single-threaded
-# runtime (no scheduler, no thread-local lookups). Native builds use epoll or kqueue
-# and raw descriptors (lib/road/transport.rb), CRuby TCPSocket and IO.select. Scale with WORKERS forked
-# processes sharing the listener.
+# runtime. Native builds use epoll or kqueue and raw descriptors
+# (lib/road/transport.rb); CRuby uses TCPSocket and IO.select. WORKERS forked
+# processes share the listener.
 #
-#   require "road/server"   # via require_relative in the app's bin/server.rb
-#   Road::Server.new(App.handler, "127.0.0.1", 4592, 1).run
+#   Road::Server.from_env(App.handler).run   # BIND, PORT, WORKERS, IDLE_TIMEOUT
 #
 # The handler is any object with
-#   respond(method, target, head, body, out)  # append the HTTP response to out
-#   needs_head                                # true to receive the raw header block
-# Road apps pass App.handler, their router.
+#   respond(method, target, headers, body, out)   # append the HTTP response to out
+# where headers is the raw header block. Road apps pass App.handler, their router.
 #
 # Limits for a public box: a head over MAX_HEAD bytes gets 431, a body over
-# MAX_BODY bytes gets 413, and a connection idle for IDLE_TIMEOUT seconds
-# (ENV, default 10) is closed. SIGTERM exits 0 after stopping the workers.
+# MAX_BODY bytes gets 413, and a connection idle for IDLE_TIMEOUT seconds is
+# closed. SIGTERM exits 0 after stopping the workers.
 require "socket"
 require_relative "transport"
 
@@ -28,37 +26,15 @@ class Road
     MAX_BODY = 65536
     BACKLOG = 1024     # the kernel caps it (somaxconn: 128 on macOS, 4096 on recent Linux)
     ACCEPT_BATCH = 256 # connections accepted per wake before serving ready sockets
+    CONTENT_LENGTH = /^content-length:[ \t]*(-?\d+)/i
+    CONNECTION_CLOSE = /^connection:[^\r\n]*close/i
 
-    # Parses Content-Length from the head (bytes before head_end), returning 0 when absent.
-    # Checks the "ontent-" / "ONTENT-" tails first so GET heads allocate nothing.
-    def self.content_length(buf, head_end)
-      pos = 0
-      while (i = buf.index("ontent-", pos)) && i < head_end
-        if buf[i + 7, 7].downcase == "length:"
-          val_end = buf.index("\r\n", i + 14)
-          return (val_end && val_end <= head_end) ? buf[i + 14, val_end - i - 14].to_i : 0
-        end
-        pos = i + 7
-      end
-      pos = 0
-      while (i = buf.index("ONTENT-", pos)) && i < head_end
-        if buf[i + 7, 7].downcase == "length:"
-          val_end = buf.index("\r\n", i + 14)
-          return (val_end && val_end <= head_end) ? buf[i + 14, val_end - i - 14].to_i : 0
-        end
-        pos = i + 7
-      end
-      0
+    def self.content_length(headers)
+      headers[CONTENT_LENGTH, 1]&.to_i || 0
     end
 
-    # True when the head (bytes before head_end) carries "Connection: close", in any case.
-    # Looks for the "onnection:" tail first so the common keep-alive head allocates nothing.
-    def self.close_requested?(buf, head_end)
-      i = buf.index("onnection:")
-      i = buf.index("ONNECTION:") if i.nil?
-      return false if i.nil? || i > head_end
-      value_end = buf.index("\r\n", i)
-      buf[i, value_end - i].downcase.include?("close")
+    def self.close_requested?(headers)
+      headers.match?(CONNECTION_CLOSE)
     end
 
     # Builds a server from BIND, PORT and WORKERS in ENV.
@@ -75,47 +51,38 @@ class Road
       @idle_timeout = idle_timeout
     end
 
-    # Consumes every complete request (head + Content-Length body) in buf, appending
-    # responses to out. Returns the unconsumed rest, or nil when the connection must close.
+    # Serves every complete request (head plus Content-Length body) in buf, appending
+    # the responses to out. Returns the bytes of an unfinished request, or nil when
+    # the connection must close.
     def drain(buf, out)
-      while true
+      loop do
         head_end = buf.index("\r\n\r\n")
-        if head_end.nil?
-          return buf if buf.bytesize <= MAX_HEAD
-          out << HEAD_TOO_LARGE
-          return nil
-        end
-        if head_end > MAX_HEAD
-          out << HEAD_TOO_LARGE
-          return nil
-        end
-        cl = Server.content_length(buf, head_end)
-        if cl < 0
-          out << BAD_REQUEST
-          return nil
-        end
-        if cl > MAX_BODY
-          out << BODY_TOO_LARGE
-          return nil
-        end
-        body_start = head_end + 4
-        return buf if cl > 0 && buf.bytesize < body_start + cl
+        return buf.bytesize > MAX_HEAD ? reject(out, HEAD_TOO_LARGE) : buf if head_end.nil?
+        return reject(out, HEAD_TOO_LARGE) if head_end > MAX_HEAD
+
         line_end = buf.index("\r\n")
-        line = buf[0, line_end]
-        close = Server.close_requested?(buf, head_end)
-        head = (@handler.needs_head && head_end > line_end + 2) ? buf[line_end + 2, head_end - line_end - 2] : ""
-        body = cl > 0 ? buf.byteslice(body_start, cl) : ""
-        next_pos = body_start + cl
-        buf = next_pos == buf.bytesize ? "" : buf.byteslice(next_pos, buf.bytesize - next_pos)
-        sp1 = line.index(" ")
-        sp2 = sp1 ? line.index(" ", sp1 + 1) : nil
-        if sp1.nil? || sp2.nil?
-          out << BAD_REQUEST
-          return nil
-        end
-        @handler.respond(line[0, sp1], line[sp1 + 1, sp2 - sp1 - 1], head, body, out)
-        return nil if close
+        request_line = buf.byteslice(0, line_end)
+        headers = buf.byteslice(line_end + 2, head_end - line_end - 2) || ""
+        length = Server.content_length(headers)
+        return reject(out, BAD_REQUEST) if length.negative?
+        return reject(out, BODY_TOO_LARGE) if length > MAX_BODY
+
+        body_start = head_end + 4
+        return buf if buf.bytesize < body_start + length
+
+        method, target, version = request_line.split(" ", 3)
+        return reject(out, BAD_REQUEST) if version.nil?
+
+        body = buf.byteslice(body_start, length)
+        buf = buf.byteslice(body_start + length, buf.bytesize)
+        @handler.respond(method, target, headers, body, out)
+        return nil if Server.close_requested?(headers)
       end
+    end
+
+    def reject(out, response)
+      out << response
+      nil
     end
 
     # Mummy-style loop: one poller watches every socket and the loop reads only the
