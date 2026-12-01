@@ -12,4 +12,4 @@ router.get("/hello/@name", hello)
 
 let workers = parseInt(getEnv("WORKERS", "1"))
 let server = newServer(router, workerThreads = workers)
-server.serve(Port(parseInt(getEnv("PORT", "4591"))), "127.0.0.1")
+server.serve(Port(parseInt(getEnv("PORT", "4591"))), getEnv("BIND", "127.0.0.1"))

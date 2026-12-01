@@ -77,8 +77,10 @@ export const options = {
 };
 
 export function setup() {
-  const res = http.get(`${BASE_URL}/health`);
-  if (res.status !== 200) throw new Error(`${BASE_URL}/health returned ${res.status}`);
+  // A raw run against a fixed path checks that path, so other servers (the MummyNG hello) can be loaded too.
+  const probe = SCENARIO === "raw" && !ENDPOINT.includes(":id") ? ENDPOINT : "/health";
+  const res = http.get(`${BASE_URL}${probe}`);
+  if (res.status !== 200) throw new Error(`${BASE_URL}${probe} returned ${res.status}`);
   return { epoch: Date.now(), steps, total };
 }
 
