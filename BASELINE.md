@@ -1,4 +1,23 @@
-# First compatibility baseline
+# Compatibility baselines
+
+## Spinel head 300660eb1 (current pin)
+
+On 2026-12-01 `bin/probe` was repinned to Spinel `300660eb1ca64d84a3a1b954635ab5a5dfb5921f` (`spinel 2026.11.29+184`). Road, the native HTTP server and StaticRoda were all verified on that revision. The run used the same machine, CRuby, gems and 30-second compile budget as the first baseline below. Every CRuby check passes, and `bin/probe` exits 0.
+
+| Path | 719eae49 | 300660eb1 | Observation on head |
+| --- | --- | --- | --- |
+| Roda GET / without database boot | Compile failure | Timeout (30 s) | Head gets further into the Roda fork and runs out of budget. The framework spike measured an 87 s compile with 19 refusals. The budget stays at 30 s, and Road replaces Roda on the native path |
+| Direct SQLite select | Pass | Pass, 4.0 s compile | Both runtimes print 42 |
+| Sequel load, adapter selection, dataset query, integrated GET /answer | Compile failure | Compiler crash | Prism asserts in `pm_constant_pool_id_to_constant` 0.02 s into compiling Sequel, before any refusal is reported. This is a Spinel bug and still needs a reduced reproducer |
+| Iodine 0.8.7 load | Compile failure | Compile failure | `iodine/iodine` is a C extension |
+| Hello example on the Roda fork | Compile failure | Timeout (30 s) | Same as Roda above |
+| Upstream WEBrick native server control | Runtime failure | Timeout (30 s) | Compiled with `--defer-refusals` |
+| startup | 3.595 ms | 3.651 ms | SPINEL_WORKERS=1, median of seven |
+| cpu, SPINEL_WORKERS=1 / 5 | 164.6 / 44.9 ms | 159.2 / 44.9 ms | Output 2487672 on both runtimes |
+
+The native web path is now Road on its own server (`probes/road`, `probes/native_http`). It has no Rack, Roda, Sequel or Iodine. The Roda/Sequel/Iodine rows stay in the matrix as a record of the original stack.
+
+## First baseline (719eae49)
 
 Measured on macOS 15.8.1 arm64 with CRuby 4.0.10, Bundler 4.1.0 and Spinel at `719eae492d8d52dd29a8b9767ffb9405f66a9784`. The application uses Roda 3.110.0 from the [shogi-dojo/roda](https://github.com/shogi-dojo/roda/tree/spinel-compat) fork at `a1bcaf4c`, Rack 3.2.9 and Sequel 5.110.0. CRuby uses sqlite3 2.10.2. The Spinel checkout supplies its own sqlite3 2.9.5 package.
 

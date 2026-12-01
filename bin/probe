@@ -9,7 +9,7 @@ require "rbconfig"
 ROOT = Pathname(__dir__).parent.expand_path
 OUT = ROOT / "build"
 SPIN = Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
-REV = "719eae492d8d52dd29a8b9767ffb9405f66a9784"
+REV = "300660eb1ca64d84a3a1b954635ab5a5dfb5921f"
 COMPILE_SECONDS = 30
 CASES = {"route" => "ok", "sqlite" => "42", "sequel_load" => "5.110.0",
          "sequel_adapter" => "sqlite", "dataset" => "42", "integrated" => "42",
