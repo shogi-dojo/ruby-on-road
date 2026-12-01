@@ -178,7 +178,10 @@ local_summary = k6_env["SUMMARY"]
 if loadgen
   k6_env["SUMMARY"] = "/opt/road-load/summary.json"
   remote = ["k6", "run", "--quiet", *k6_env.flat_map { |k, v| ["-e", "#{k}=#{v}"] }, "/opt/road-load/board.js"]
-  command = [*loadgen, "ulimit -n 1048576 && rm -f /opt/road-load/summary.json && #{Shellwords.join(remote)}"]
+  # k6 outlives a dropped SSH session, so stop any earlier run before this one starts:
+  # two runs at once would load the target together and spoil both results.
+  clear = "pkill -x k6; for i in $(seq 30); do pgrep -x k6 >/dev/null || break; sleep 1; done; pkill -9 -x k6; true"
+  command = [*loadgen, "#{clear}; ulimit -n 1048576 && rm -f /opt/road-load/summary.json && #{Shellwords.join(remote)}"]
 else
   command = ["k6", "run", "--quiet", *k6_env.flat_map { |k, v| ["-e", "#{k}=#{v}"] }, SCRIPT]
 end
