@@ -3,14 +3,28 @@
 # Spinel, and the two outputs must match byte for byte. Logs and binaries go to build/.
 #
 #   SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
+#
+# Canary: --edge first moves a separate Spinel checkout to the tip of upstream master
+# and rebuilds it, then runs the same probes against that compiler, with logs in
+# build/edge/. It tells us early when master breaks Road (file a reproducer upstream)
+# or fixes something we work around. It is advisory: the pin above is what Road ships.
+#
+#   SPINEL_EDGE_ROOT=/path/to/spinel-edge bin/probe --edge > build/edge/matrix.json
 require "json"
 require "pathname"
 require "rbconfig"
 
+EDGE = !ARGV.delete("--edge").nil?
 ROOT = Pathname(__dir__).parent.expand_path
-OUT = ROOT / "build"
-SPIN = Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
+OUT = EDGE ? ROOT / "build/edge" : ROOT / "build"
+SPIN = if EDGE
+  Pathname(ENV.fetch("SPINEL_EDGE_ROOT", (ROOT.parent / "spinel-edge").to_s)).expand_path
+else
+  Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
+end
 REV = "300660eb1ca64d84a3a1b954635ab5a5dfb5921f"
+EDGE_BRANCH = "master"
+EDGE_BUILD_SECONDS = 1200
 COMPILE_SECONDS = 30
 DIAGNOSTIC_WORDS = %w[error cannot unsupported refusal].freeze
 
@@ -81,7 +95,7 @@ PARITY = [
 ].freeze
 
 def parity(matrix)
-  (OUT / "board").mkpath
+  (ROOT / "build/board").mkpath # the board probe keeps its database there
   PARITY.each do |name, path, ruby_args, native_args|
     source = ROOT / path
     ruby_log = OUT / "ruby-#{name}.log"
@@ -94,19 +108,42 @@ def parity(matrix)
   end
 end
 
-def main
-  abort "Set SPINEL_ROOT to a checkout at #{REV}" if capture("git", "-C", SPIN, "rev-parse", "HEAD") != REV
-  compiler_version = capture(SPIN / "bin/spinel", "--version")
-  abort "Rebuild bin/spinel from the pinned checkout" unless compiler_version.include?(REV[0, 8])
-  matrix = {}
-  report = {"platform" => capture("uname", "-srm"), "ruby" => capture("ruby", "-v"), "spinel" => REV,
-            "compiler" => compiler_version, "checks" => matrix}
-  parity(matrix)
-  puts JSON.pretty_generate(report)
-  matrix.any? { |_, v| v["status"] != "pass" } ? 1 : 0
+# Moves the edge checkout to upstream master and rebuilds the compiler; returns the revision.
+def update_edge
+  unless (SPIN / ".git").exist?
+    abort "No Spinel checkout at #{SPIN}. Create one, for example:\n" \
+          "  git -C ../spinel-head worktree add --detach #{SPIN}\n" \
+          "or set SPINEL_EDGE_ROOT to another checkout that only the canary uses."
+  end
+  capture("git", "-C", SPIN, "fetch", "--quiet", "origin", EDGE_BRANCH)
+  capture("git", "-C", SPIN, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+  rev = capture("git", "-C", SPIN, "rev-parse", "HEAD")
+  make = ->(*targets) { ["sh", "-c", "cd '#{SPIN}' && make #{targets.join(" ")}"] }
+  steps = (SPIN / "vendor/prism").exist? ? [make.call] : [make.call("deps"), make.call]
+  steps.each_with_index do |args, i|
+    build = run(args, OUT / "spinel-build-#{i}.log", EDGE_BUILD_SECONDS)
+    abort "Building Spinel #{rev[0, 9]} failed: #{build["diagnostic"]} (#{build["log"]})" if build["status"] != "pass"
+  end
+  rev
 end
 
-OUT.mkdir unless OUT.exist?
+def main
+  rev = EDGE ? update_edge : REV
+  abort "Set SPINEL_ROOT to a checkout at #{REV}" if capture("git", "-C", SPIN, "rev-parse", "HEAD") != rev
+  compiler_version = capture(SPIN / "bin/spinel", "--version")
+  abort "Rebuild bin/spinel from the checkout at #{rev[0, 9]}" unless compiler_version.include?(rev[0, 8])
+  matrix = {}
+  report = {"platform" => capture("uname", "-srm"), "ruby" => capture("ruby", "-v"), "spinel" => rev,
+            "pinned" => REV, "edge" => EDGE, "compiler" => compiler_version, "checks" => matrix}
+  parity(matrix)
+  puts JSON.pretty_generate(report)
+  failing = matrix.reject { |_, v| v["status"] == "pass" }.keys
+  warn "#{EDGE ? "edge" : "pinned"} #{compiler_version}: " \
+       "#{failing.empty? ? "all #{matrix.size} checks pass" : "failing #{failing.join(", ")}"}"
+  failing.empty? ? 0 : 1
+end
+
+OUT.mkpath
 File.open(OUT / "probe.lock", "a") do |lock|
   abort "Another probe run is using this checkout" unless lock.flock(File::LOCK_EX | File::LOCK_NB)
   exit main

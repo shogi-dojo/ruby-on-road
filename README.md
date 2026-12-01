@@ -68,6 +68,11 @@ Road follows [Semantic Versioning](https://semver.org). `Road::VERSION` in [lib/
 
 `bin/probe` checks the pinned compiler, then runs each parity probe (`probes/road`, `probes/server`, `probes/road_sqlite.rb`, `examples/board/probe.rb`) on CRuby, compiles it natively within a 30-second budget, and requires the native output to equal the CRuby output byte for byte. It exits nonzero when any check fails. Raw logs and binaries live in `build/`.
 
+`bin/probe --edge` is the canary: it moves a separate Spinel checkout (`SPINEL_EDGE_ROOT`, default `../spinel-edge`) to upstream `master`, rebuilds it, and runs the same probes into `build/edge/`. It is advisory. A failure there means master broke something Road relies on (reduce it and report upstream before the next Spinel release), and a new pass can mean a workaround is no longer needed. Road releases pin a Spinel release tag; pin a master commit only when Road needs an unreleased fix, and say why here.
+
+    git -C /path/to/spinel worktree add --detach ../spinel-edge   # once
+    bin/probe --edge > build/edge/matrix.json
+
 To check one probe directly, for example Road's:
 
     ruby probes/road/probe.rb > build/road-ruby.txt
