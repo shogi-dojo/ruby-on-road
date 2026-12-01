@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 # Road: a typed-core web framework for CRuby and Spinel native compilation.
-# Routes take typed request fields directly (no Rack env Hash on the native path),
-# with a thin Road.call(env) Rack adapter for config.ru / Iodine / Puma.
+# Routes are compiled into a static-first segment tree with :param and *splat
+# support, zero-scan 404/405 resolution, and a thin Road.call(env) Rack adapter.
 class Road
   STATUS_LINES = {
     200 => "HTTP/1.1 200 OK\r\n", 201 => "HTTP/1.1 201 Created\r\n", 204 => "HTTP/1.1 204 No Content\r\n",
@@ -45,18 +45,46 @@ class Road
     out
   end
 
+  def self.seg_match?(path, pos, len, key)
+    return false unless key.bytesize == len
+    i = 0
+    while i < len
+      return false unless path.getbyte(pos + i) == key.getbyte(i)
+      i += 1
+    end
+    true
+  end
+
   class Request
-    attr_reader :method, :path, :query_string, :env
+    attr_reader :method, :path, :query_string, :env, :params
 
     def initialize
       @method = ""; @path = ""; @query_string = ""; @head = ""; @body = ""
       @body_loaded = true; @env = nil; @query = nil
+      @params = []; @param_names = nil
     end
 
     def reset(method, path, query_string, head, body, env = nil, body_loaded = true)
       @method = method; @path = path; @query_string = query_string
       @head = head; @body = body; @body_loaded = body_loaded; @env = env; @query = nil
+      @params.clear unless @params.empty?
+      @param_names = nil
       self
+    end
+
+    def _set_param_names(names)
+      @param_names = names
+    end
+
+    def param(name)
+      names = @param_names
+      return nil if names.nil?
+      i = 0; n = names.length
+      while i < n
+        return @params[i] if names[i] == name
+        i += 1
+      end
+      nil
     end
 
     def body
@@ -227,118 +255,182 @@ class Road
   end
 
   class Route
-    attr_reader :method
+    attr_reader :method, :param_names
 
-    def initialize(method, pattern, block)
+    def initialize(method, param_names, block)
       @method = method
-      @pattern = pattern.start_with?("/") ? pattern : "/" + pattern
-      @kind = 0; @prefix = ""; @prefix_len = 0
-      @segments = []; @is_param = []; @param_count = 0
+      @param_names = param_names
+      @param_count = param_names.length
       @block0 = nil; @block1 = nil; @block2 = nil; @block3 = nil
-
-      if @pattern != "/"
-        parts = @pattern[1, @pattern.bytesize - 1].split("/", -1)
-        i = 0; n = parts.length
-        while i < n
-          seg = parts[i]
-          if seg.start_with?(":") && seg.bytesize > 1
-            @segments << ""; @is_param << 1; @param_count += 1
-          else
-            @segments << seg; @is_param << 0
-          end
-          i += 1
-        end
-        if @param_count == 1 && @is_param[n - 1] == 1
-          @kind = 1
-          @prefix = @pattern[0, @pattern.rindex("/") + 1]
-          @prefix_len = @prefix.bytesize
-        elsif @param_count > 0
-          @kind = 2
-        end
-      end
-
-      if @param_count == 0; @block0 = block
-      elsif @param_count == 1; @block1 = block
-      elsif @param_count == 2; @block2 = block
-      elsif @param_count == 3; @block3 = block
-      else raise ArgumentError, "Road supports at most 3 path params per route"
+      if @param_count == 0 || @param_count > 3
+        @block0 = block
+      elsif @param_count == 1
+        @block1 = block
+      elsif @param_count == 2
+        @block2 = block
+      else
+        @block3 = block
       end
     end
 
-    def match_and_call(path, req, res)
-      if @kind == 0
-        return false unless path == @pattern
-        @block0.call(req, res); return true
+    def invoke(req, res, params)
+      req._set_param_names(@param_names)
+      if @param_count == 0 || @param_count > 3
+        @block0.call(req, res)
+      elsif @param_count == 1
+        @block1.call(req, res, params[0])
+      elsif @param_count == 2
+        @block2.call(req, res, params[0], params[1])
+      else
+        @block3.call(req, res, params[0], params[1], params[2])
       end
-      if @kind == 1
-        plen = path.bytesize
-        return false unless plen > @prefix_len && path.start_with?(@prefix) && path.index("/", @prefix_len).nil?
-        @block1.call(req, res, path[@prefix_len, plen - @prefix_len]); return true
-      end
-      match_general(path, req, res, true)
+    end
+  end
+
+  class Node
+    # Static child fan-out threshold: <= HASH_THRESHOLD scans a compact Array
+    # with zero-allocation byte comparison; > HASH_THRESHOLD promotes to a Hash
+    # for O(1) lookup on wide nodes (e.g. /api/v1/res0..res166).
+    HASH_THRESHOLD = 8
+
+    attr_reader :param_child, :splat_child, :allow
+
+    def initialize
+      @child_keys = []
+      @child_nodes = []
+      @child_hash = nil
+      @child_count = 0
+      @param_child = nil
+      @splat_child = nil
+      @get_route = nil
+      @post_route = nil
+      @put_route = nil
+      @patch_route = nil
+      @delete_route = nil
+      @head_route = nil
+      @options_route = nil
+      @has_routes = false
+      @allow = ""
     end
 
-    def match_path?(path)
-      return path == @pattern if @kind == 0
-      if @kind == 1
-        plen = path.bytesize
-        return plen > @prefix_len && path.start_with?(@prefix) && path.index("/", @prefix_len).nil?
-      end
-      match_general(path, nil, nil, false)
+    def has_routes?
+      @has_routes
     end
 
-    private
-
-    def match_general(path, req, res, invoke)
-      return false unless path.start_with?("/")
-      plen = path.bytesize; pos = 1; seg_count = @segments.length
-      i = 0; cap = 0; p1 = ""; p2 = ""; p3 = ""
-      while i < seg_count
-        return false if pos > plen
-        slash = path.index("/", pos)
-        seg_end = slash || plen
-        seg_len = seg_end - pos
-        if @is_param[i] == 1
-          return false if seg_len == 0
-          if invoke
-            val = path[pos, seg_len]
-            if cap == 0; p1 = val elsif cap == 1; p2 = val else p3 = val end
-            cap += 1
-          end
-        else
-          expected = @segments[i]
-          return false unless seg_len == expected.bytesize && path[pos, seg_len] == expected
-        end
+    def child_or_add_static(seg)
+      if @child_hash
+        existing = @child_hash[seg]
+        return existing if existing
+        node = Node.new
+        @child_hash[seg] = node
+        @child_count += 1
+        return node
+      end
+      i = 0
+      while i < @child_count
+        return @child_nodes[i] if @child_keys[i] == seg
         i += 1
-        if i < seg_count
-          return false if slash.nil?
-          pos = slash + 1
-        else
-          return false unless slash.nil?
-        end
       end
-      if invoke
-        if @param_count == 1; @block1.call(req, res, p1)
-        elsif @param_count == 2; @block2.call(req, res, p1, p2)
-        else @block3.call(req, res, p1, p2, p3)
+      node = Node.new
+      @child_keys << seg
+      @child_nodes << node
+      @child_count += 1
+      if @child_count > HASH_THRESHOLD
+        h = {}
+        j = 0
+        while j < @child_count
+          h[@child_keys[j]] = @child_nodes[j]
+          j += 1
         end
+        @child_hash = h
+        @child_keys.clear
+        @child_nodes.clear
       end
-      true
+      node
+    end
+
+    def param_child_or_add
+      @param_child ||= Node.new
+    end
+
+    def splat_child_or_add
+      @splat_child ||= Node.new
+    end
+
+    def find_static(path, pos, len)
+      return nil if @child_count == 0
+      if @child_hash
+        return @child_hash[path[pos, len]]
+      end
+      i = 0
+      while i < @child_count
+        return @child_nodes[i] if Road.seg_match?(path, pos, len, @child_keys[i])
+        i += 1
+      end
+      nil
+    end
+
+    def set_route(method, route)
+      if method == "GET"; @get_route = route
+      elsif method == "POST"; @post_route = route
+      elsif method == "PUT"; @put_route = route
+      elsif method == "PATCH"; @patch_route = route
+      elsif method == "DELETE"; @delete_route = route
+      elsif method == "HEAD"; @head_route = route
+      elsif method == "OPTIONS"; @options_route = route
+      else return
+      end
+      @has_routes = true
+      unless @allow.include?(method)
+        @allow = @allow.empty? ? method : (@allow + ", " + method)
+      end
+    end
+
+    def route_for(method)
+      return @get_route if method == "GET"
+      return @post_route if method == "POST"
+      return @put_route if method == "PUT"
+      return @patch_route if method == "PATCH"
+      return @delete_route if method == "DELETE"
+      return @head_route if method == "HEAD"
+      return @options_route if method == "OPTIONS"
+      nil
     end
   end
 
   class Router
     def initialize
-      @get_routes = []; @post_routes = []; @put_routes = []; @patch_routes = []
-      @delete_routes = []; @head_routes = []; @options_routes = []; @all_routes = []
-      @req = Request.new; @res = Response.new
+      @root = Node.new
+      @req = Request.new
+      @res = Response.new
     end
 
     def add(method, pattern, block)
-      route = Route.new(method, pattern, block)
-      list = routes_for(method)
-      list << route if list
-      @all_routes << route
+      pat = pattern.start_with?("/") ? pattern : "/" + pattern
+      node = @root
+      param_names = []
+
+      if pat != "/"
+        parts = pat[1, pat.bytesize - 1].split("/", -1)
+        i = 0; n = parts.length
+        while i < n
+          seg = parts[i]
+          if seg.start_with?(":") && seg.bytesize > 1
+            param_names << seg[1, seg.bytesize - 1]
+            node = node.param_child_or_add
+          elsif seg.start_with?("*") && seg.bytesize > 1
+            raise ArgumentError, "*splat segment must be trailing" unless i == n - 1
+            param_names << seg[1, seg.bytesize - 1]
+            node = node.splat_child_or_add
+          else
+            node = node.child_or_add_static(seg)
+          end
+          i += 1
+        end
+      end
+
+      route = Route.new(method, param_names, block)
+      node.set_route(method, route)
       route
     end
 
@@ -361,51 +453,107 @@ class Road
 
     private
 
-    def routes_for(method)
-      return @get_routes if method == "GET"
-      return @post_routes if method == "POST"
-      return @put_routes if method == "PUT"
-      return @patch_routes if method == "PATCH"
-      return @delete_routes if method == "DELETE"
-      return @head_routes if method == "HEAD"
-      return @options_routes if method == "OPTIONS"
-      nil
-    end
-
     def dispatch(method, path, req, res)
-      routes = routes_for(method)
-      if routes
-        i = 0; n = routes.length
-        while i < n
-          return true if routes[i].match_and_call(path, req, res)
-          i += 1
-        end
-      end
-      allow = allowed_methods(path)
-      if allow.empty?
+      params = req.params
+      node = walk(path, params)
+      if node.nil?
         res.status = 404
-      else
-        res.status = 405
-        res["allow"] = allow
+        return false
       end
-      false
+      route = node.route_for(method)
+      if route.nil?
+        res.status = 405
+        res["allow"] = node.allow
+        return false
+      end
+      route.invoke(req, res, params)
+      true
     end
 
-    def allowed_methods(path)
-      out = +""
-      i = 0; n = @all_routes.length
-      while i < n
-        route = @all_routes[i]
-        if route.match_path?(path)
-          m = route.method
-          unless out.include?(m)
-            out << ", " unless out.empty?
-            out << m
-          end
+    def walk(path, params)
+      plen = path.bytesize
+      return nil if plen == 0 || path.getbyte(0) != 47
+      if plen == 1
+        return @root if @root.has_routes?
+        sp = @root.splat_child
+        if sp && sp.has_routes?
+          params << ""
+          return sp
         end
-        i += 1
+        return nil
       end
-      out
+
+      node = @root
+      pos = 1
+      while true
+        slash = path.index("/", pos)
+        seg_end = slash || plen
+        seg_len = seg_end - pos
+
+        sc = node.find_static(path, pos, seg_len)
+        pc = node.param_child
+        sp = node.splat_child
+
+        if sc
+          return walk_backtrack(node, path, pos, plen, params) if pc || sp
+          node = sc
+          if slash.nil?
+            return node.has_routes? ? node : nil
+          end
+          pos = slash + 1
+        elsif pc && seg_len > 0
+          return walk_backtrack(node, path, pos, plen, params) if sp
+          params << path[pos, seg_len]
+          node = pc
+          if slash.nil?
+            return node.has_routes? ? node : nil
+          end
+          pos = slash + 1
+        elsif sp && sp.has_routes?
+          params << path[pos, plen - pos]
+          return sp
+        else
+          return nil
+        end
+      end
+    end
+
+    def walk_backtrack(node, path, pos, plen, params)
+      slash = path.index("/", pos)
+      seg_end = slash || plen
+      seg_len = seg_end - pos
+      saved = params.length
+
+      sc = node.find_static(path, pos, seg_len)
+      if sc
+        if slash.nil?
+          return sc if sc.has_routes?
+        else
+          res = walk_backtrack(sc, path, slash + 1, plen, params)
+          return res if res
+        end
+        while params.length > saved; params.pop; end
+      end
+
+      pc = node.param_child
+      if pc && seg_len > 0
+        params << path[pos, seg_len]
+        if slash.nil?
+          return pc if pc.has_routes?
+        else
+          res = walk_backtrack(pc, path, slash + 1, plen, params)
+          return res if res
+        end
+        while params.length > saved; params.pop; end
+      end
+
+      sp = node.splat_child
+      if sp && sp.has_routes?
+        params << path[pos, plen - pos]
+        return sp
+      end
+
+      nil
     end
   end
 
