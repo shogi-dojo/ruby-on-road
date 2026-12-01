@@ -10,6 +10,11 @@
 #   end
 #   db.last_insert_id; db.changes; st.close; db.close
 #
+# Reset a statement once you have read what you need (or step it until it returns
+# false). A statement left on a row holds a read snapshot: in WAL mode the log cannot
+# be checkpointed past it and keeps growing, and once another connection writes, a
+# write on this connection fails with "database is locked" whatever the busy timeout.
+#
 # Native builds call libsqlite3 through Spinel's FFI and a C fragment, so a row
 # costs its column Strings and nothing else. The sqlite3 package goes through
 # Spinel's emulated C API instead: every value crossing it is a handle that each

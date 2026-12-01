@@ -62,7 +62,9 @@ class Posts
   def find(id)
     connection
     st = @find.reset.bind_int(1, id)
-    st.step ? row(st) : nil
+    post = st.step ? row(st) : nil
+    st.reset # release the read snapshot (see lib/road/sqlite.rb)
+    post
   end
 
   def create(title, body)
@@ -75,7 +77,9 @@ class Posts
   def count
     connection
     st = @count.reset
-    st.step ? st.int(0) : 0
+    n = st.step ? st.int(0) : 0
+    st.reset
+    n
   end
 
   def close
