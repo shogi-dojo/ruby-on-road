@@ -1,3 +1,5 @@
+require "json"
+
 # A post row. Plain data with no persistence methods: repos/posts.rb builds these.
 class Post
   attr_reader :id, :title, :body, :created_at
