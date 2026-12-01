@@ -157,6 +157,7 @@ class Road
     # Listens and runs the event loop in @workers forked processes sharing the listener.
     # A block with yield inside fork is refused by Spinel, so fork calls a method.
     # SIGTERM (systemd stop) exits 0; the parent first passes it on to its workers.
+    # The parent restarts a worker that exits on its own.
     def run
       server = TCPServer.new(@host, @port)
       server.listen(BACKLOG)
@@ -170,9 +171,23 @@ class Road
           pids.each { |pid| Process.wait(pid) rescue nil }
           exit 0
         end
-        pids.each { |pid| Process.wait(pid) }
+        supervise(server, pids)
       else
         worker(server)
+      end
+    end
+
+    # Replaces a worker that exits on its own (a crash, an OOM kill), after a one-second
+    # pause so a worker that dies while starting cannot spin the parent.
+    def supervise(server, pids)
+      loop do
+        pid, status = Process.wait2
+        i = pids.index(pid)
+        next if i.nil?
+        how = status.exitstatus.nil? ? "on a signal" : "with status #{status.exitstatus}"
+        $stderr.puts "worker #{pid} exited #{how}; starting another"
+        sleep 1
+        pids[i] = fork { worker(server) }
       end
     end
 

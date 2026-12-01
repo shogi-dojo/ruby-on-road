@@ -64,7 +64,20 @@ def run_checks(command)
   check "half-sent head", "closed=#{waited < 3.5} bytes=#{out.bytesize}"
   check "burst of 200 connections", burst(200)
   stop(pid, "sigterm")
-  stop(start(command, 2), "sigterm with 2 workers")
+  pid = start(command, 2)
+  check "killed worker", replaced_worker(pid)
+  stop(pid, "sigterm with 2 workers")
+end
+
+# Kills one of the parent's two workers and checks that the parent starts another.
+def replaced_worker(parent)
+  children = -> { `pgrep -P #{parent}`.split.map(&:to_i) }
+  victim = children.call.first or return "no workers found"
+  Process.kill("KILL", victim)
+  deadline = now + 5
+  sleep 0.1 until (now > deadline) || (children.call.size == 2 && !children.call.include?(victim))
+  ok = 20.times.count { exchange("GET /hello/A HTTP/1.1\r\nConnection: close\r\n\r\n").first.start_with?("HTTP/1.1 200") }
+  "replaced=#{!children.call.include?(victim)} workers=#{children.call.size} ok=#{ok}/20"
 end
 
 # Opens count connections at once (beyond macOS's 128 backlog), then sends one request
