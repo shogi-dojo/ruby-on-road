@@ -59,12 +59,17 @@ def firewall_group
   found = groups.find { |g| g["description"] == LABEL }
   id = found ? found["id"] : vultr("firewall", "group", "create", "--description", LABEL).dig("firewall_group", "id")
   # The group listing's rule_count can read 0 while rules exist, so check the rules.
-  existing = vultr("firewall", "rule", "list", id).fetch("firewall_rules", []).map { |r| r["notes"] }
-  ip = nil
+  # A rule for an old address of this machine (its public IP changed) is replaced.
+  rules = vultr("firewall", "rule", "list", id).fetch("firewall_rules", [])
+  ip = public_ip
   [["22", "ssh"], [PORT, "board"]].each do |port, note|
     notes = "#{note} from the load machine"
-    next if existing.include?(notes)
-    ip ||= public_ip
+    current = rules.select { |r| r["notes"] == notes }
+    next if current.any? { |r| r["subnet"] == ip }
+    current.each do |r|
+      vultr("firewall", "rule", "delete", id, r["id"].to_s)
+      warn "replaced the #{note} rule for #{r["subnet"]} with #{ip}"
+    end
     vultr("firewall", "rule", "create", id, "--ip-type", "v4", "--protocol", "tcp",
           "--subnet", ip, "--size", "32", "--port", port, "--notes", notes)
   end
