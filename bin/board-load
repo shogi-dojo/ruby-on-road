@@ -3,14 +3,15 @@
 #
 #   bin/board-load [--target local|staging] [--scenario users|raw] [--levels 100,500]
 #                  [--climb 30] [--hold 60] [--endpoint /api/posts/:id] [--url URL]
-#                  [--label native] [--seeded 10000] [--dry-run]
+#                  [--label native] [--seeded 10000] [--max-vus 2000] [--dry-run]
 #
 # local    BASE_URL defaults to http://127.0.0.1:8080; host criteria are not sampled.
 # staging  reads .env.board-staging (SSH_HOST, SSH_USER, SSH_PORT, BOARD_URL, REFUSE_HOST),
 #          refuses the production host, and samples CPU, steal and MemAvailable over SSH.
 #
 # A step passes when, during its hold (15 s after the climb until 10 s before the end):
-# p95 < 500 ms, errors < 1%, host CPU p95 <= 80%, MemAvailable >= 80 MiB, no OOM kill.
+# p95 < 500 ms, errors < 1%, host CPU p95 <= 80%, MemAvailable >= 80 MiB, no OOM kill,
+# and for the raw scenario at least 95% of the step's target rate delivered.
 # Results land in build/board/<target>-<label>-<scenario>-<time>/.
 require "json"
 require "optparse"
@@ -25,6 +26,7 @@ P95_MS = 500.0
 ERROR_RATE = 0.01
 CPU_P95 = 80.0
 MIN_AVAILABLE_MIB = 80.0
+RATE_SHARE = 0.95
 
 # Prints one line per second on the host: epoch, CPU busy %, steal %, MemAvailable KiB.
 HOST_SAMPLER = <<~'SH'
@@ -53,6 +55,7 @@ def parse_options
     o.on("--url URL") { |v| opts[:url] = v }
     o.on("--label NAME") { |v| opts[:label] = v }
     o.on("--seeded N", Integer) { |v| opts[:seeded] = v }
+    o.on("--max-vus N", Integer, "raw scenario: most VUs (connections) k6 may open") { |v| opts[:max_vus] = v }
     o.on("--dry-run") { opts[:dry_run] = true }
   end.parse!
   abort "unexpected arguments: #{ARGV.join(" ")}" unless ARGV.empty?
@@ -112,6 +115,11 @@ def verdicts(summary, host_rows, ooms, hold_trim_end: 10)
     }
     reasons = []
     reasons << "no hold samples" if row["requests"].zero?
+    # A raw step asks for target req/s; delivering less (k6 out of VUs, the server not
+    # keeping up) is a failure even when the requests that did run were fast.
+    if step["label"].start_with?("raw") && row["req_per_s"] < RATE_SHARE * step["target"]
+      reasons << "delivered #{row["req_per_s"].round} of #{step["target"]} req/s"
+    end
     reasons << "p95 #{row["p95_ms"]} ms" if row["p95_ms"].nil? || row["p95_ms"] >= P95_MS
     reasons << "errors #{(row["error_rate"].to_f * 100).round(2)}%" if row["error_rate"].to_f >= ERROR_RATE
     reasons << "host CPU p95 #{row["host_cpu_p95"]}%" if row["host_cpu_p95"] && row["host_cpu_p95"] > CPU_P95
@@ -162,6 +170,7 @@ k6_env = {"BASE_URL" => url, "SCENARIO" => opts[:scenario], "CLIMB" => opts[:cli
           "SEEDED" => opts[:seeded], "ALLOW_HOSTS" => allow.join(","), "SUMMARY" => File.join(out_dir, "summary.json")}
 k6_env["LEVELS"] = opts[:levels] if opts[:levels]
 k6_env["ENDPOINT"] = opts[:endpoint] if opts[:endpoint]
+k6_env["MAX_VUS"] = opts[:max_vus] if opts[:max_vus]
 command = ["k6", "run", "--quiet", *k6_env.flat_map { |k, v| ["-e", "#{k}=#{v}"] }, SCRIPT]
 
 if opts[:dry_run]
