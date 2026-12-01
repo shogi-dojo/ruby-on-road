@@ -1,0 +1,119 @@
+# Server PoC: how many users can one small box serve?
+
+Milestone M0 of the [blueprint](blueprint.md). The video "How Many Users Can a $12 Server Handle?" used 1 shared vCPU and 2 GB of RAM, with nginx, Node.js and Postgres on one box. It ramped k6 virtual users until the error and latency thresholds broke, then made two caching changes. This PoC repeats that test for the smallest real Road app, with the app and its database on one box. It measures performance and functionality together.
+
+## Questions
+
+1. How many realistic users can a native Road binary with SQLite serve on 1 vCPU before p95 latency or errors cross the thresholds?
+2. How does the same source compare on CRuby + YJIT behind Iodine, on the same box?
+3. What is the raw throughput per endpoint, and what limits it first: CPU, CPU steal, SQLite writes or memory?
+4. Does every functional check pass on both runtimes, before and after the load?
+
+## The app: `examples/board`
+
+A message board. Its shape is the one the blueprint prescribes, so the PoC also tests the layout.
+
+| Route | Response | Exercises |
+| --- | --- | --- |
+| `GET /health` | `ok`, text/plain | Server and router floor |
+| `GET /` | HTML list of the 20 latest posts | SQLite read, HTML escaping, string building |
+| `GET /posts/:id` | HTML page of one post, 404 if missing | Path param, indexed read |
+| `GET /api/posts/:id` | JSON object, 404 if missing | JSON encoding |
+| `POST /posts` | Form create, then 303 to `/posts/:id`. 422 when the title or body is empty | Form decoding, SQLite write in WAL mode |
+
+Each worker process opens its own connection to one SQLite file in WAL mode. `WORKERS` sets the number of forked processes. The first run seeds 10,000 posts.
+
+The native entry is `examples/board/bin/server.rb`. It runs on `Road::Server`, the event loop from `probes/native_http` extracted into `lib/road/server.rb`. The CRuby entry is `examples/board/config.ru` (`run Board`) on Iodine with YJIT.
+
+## Functional checks
+
+`examples/board/probe.rb` sends a fixed list of requests through `Board.serve` and prints each status, its headers and the body. The CRuby output and the native output must be identical. The probe covers:
+
+- every route above
+- 404 on a missing post, 405 on a wrong method, 422 on an empty form
+- HTML escaping of `<script>` in a title
+- percent-decoding of form fields
+
+The server hardening probe covers the transport: 431 for a head over 8 KiB, 413 for a body over 64 KiB, an idle socket closed after the timeout, pipelined requests, and a clean exit on SIGTERM.
+
+## Load
+
+k6 is installed with `brew install k6`. The scripts are in `examples/board/load/` and are run by `bin/board-load`.
+
+**`users` scenario** (ramping virtual users, like the video). Each VU loops:
+
+1. `GET /`, think 1–3 s
+2. `GET /posts/:id` for a random seeded id, think 1–3 s
+3. `GET /api/posts/:id`, think 1–2 s
+4. One loop in ten: `POST /posts`, then follow the redirect
+
+Stages climb 100 → 500 → 1,000 → 2,000 → 4,000 VUs. Each stage has a 30 s climb and a 60 s hold.
+
+**`raw` scenario** (constant arrival rate, no think time). It runs separately against `/health`, `/api/posts/:id` and `/`, stepping the rate until a threshold breaks. Its result is requests per second, which can be compared with the earlier wrk numbers.
+
+### A step passes when
+
+During its hold (from 15 s after the climb until 10 s before the end), all of these hold. They are the same criteria as the dojo-platform game-server load tests, so the results compare across projects.
+
+- latency p95 under 500 ms
+- errors (`http_req_failed`) under 1%
+- host CPU p95 at most 80%
+- at least 80 MiB of RAM available
+- no OOM kill
+
+A run stops early when p95 goes over 3 s. The result of a run is the highest step that passes.
+
+## Environments
+
+| Target | Box | Notes |
+| --- | --- | --- |
+| `local` | Apple M1 Max, loopback | Smoke and regression only. k6 and the server compete for cores |
+| `staging` | dojo-platform staging VPS (`vultr`): 1 vCPU, about 960 MiB, Linux x86_64 | Shared with the staging shogi, igo and japan-dojo-games services. k6 runs from the workstation |
+
+Staging safety:
+
+- **Deploy guard.** `bin/board-deploy` reads a gitignored `.env.board-staging` (`SSH_HOST`, `SSH_USER`, `GUARD`, `REFUSE_HOST`). It runs `GUARD` on the host before touching anything, and refuses when `SSH_HOST` equals `REFUSE_HOST`.
+- **Service limits.** The unit runs with `MemoryMax=256M`, so the board cannot starve its neighbours.
+- **Target check.** `bin/board-load` refuses targets other than loopback and the staging name.
+- **Coordination.** Each staging run is agreed beforehand: the time window, and how k6 reaches the app (an nginx vhost behind Cloudflare, or a temporary port). `bin/board-undeploy` removes the unit afterwards.
+
+## What to record
+
+For each run, keep `build/board/<target>-<runtime>-<date>/`, containing:
+
+- the k6 summary JSON
+- the per-step verdict
+- `vmstat 1` from the host (CPU, steal, free memory)
+- the server's RSS
+- the compiler revision
+- the binary size
+
+Add one row per run to the table below.
+
+| Date | Target | Runtime | Workers | Highest passing step (VUs) | req/s at that step | p50 / p95 / p99 | Host CPU p95 | Steal | RSS | First limit hit |
+| --- | --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| | | | | | | | | | | |
+
+Raw throughput:
+
+| Date | Target | Runtime | Endpoint | Highest passing rate (req/s) | p95 |
+| --- | --- | --- | --- | ---: | ---: |
+| | | | | | |
+
+## Optimizations to try after the first run
+
+Make one change at a time, rerun the same scenario, and record the delta:
+
+1. Cache the rendered `/` for one second, invalidated by `POST /posts`. This is the video's first change.
+2. SQLite pragmas: `synchronous=NORMAL`, `cache_size`, `mmap_size`.
+3. Prepare statements once per worker instead of per request.
+4. Use `WORKERS=2` on 1 vCPU, which overlaps fsync with request work.
+5. Enable keep-alive and compression at the nginx edge.
+
+## Out of scope for M0
+
+- TLS in the binary (the edge proxy terminates it)
+- HTTP/2
+- sessions and authentication
+- assets
+- multiple hosts
