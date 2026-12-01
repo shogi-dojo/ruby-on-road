@@ -50,7 +50,7 @@ Commands are noninteractive. Generator names use lowercase snake case. Preflight
 
 ## Reproduce the probes
 
-Use Ruby 4.0.10, Bundler 4.1.0, Python 3.9+, a C toolchain and SQLite development headers. Follow the upstream [Spinel build instructions](https://github.com/matz/spinel/tree/719eae49) at commit `719eae492d8d52dd29a8b9767ffb9405f66a9784`. Build the compiler and its runtime packages from that checkout. Set SPINEL_ROOT to its absolute directory (default is a sibling checkout named spinel).
+Use Ruby 4.0.10, Bundler 4.1.0, a C toolchain and SQLite development headers. Follow the upstream [Spinel build instructions](https://github.com/matz/spinel/tree/719eae49) at commit `719eae492d8d52dd29a8b9767ffb9405f66a9784`. Build the compiler and its runtime packages from that checkout. Set SPINEL_ROOT to its absolute directory (default is a sibling checkout named spinel).
 
     bundle install
     bin/probe

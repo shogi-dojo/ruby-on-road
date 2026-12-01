@@ -1,157 +1,174 @@
-#!/usr/bin/env python3
-"""Run pinned compatibility fixtures. Keep build logs for each native path."""
-import fcntl
-import json
-import os
-from pathlib import Path
-import platform
-import statistics
-import signal
-import subprocess
-import sys
-import time
+#!/usr/bin/env ruby
+# Run pinned compatibility fixtures. Keep build logs for each native path.
+#
+#   SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
+require "json"
+require "pathname"
+require "rbconfig"
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Pathname(__dir__).parent.expand_path
 OUT = ROOT / "build"
-SPIN = Path(os.environ.get("SPINEL_ROOT", ROOT.parent / "spinel")).resolve()
+SPIN = Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
 REV = "719eae492d8d52dd29a8b9767ffb9405f66a9784"
 COMPILE_SECONDS = 30
-CASES = {"route": "ok", "sqlite": "42", "sequel_load": "5.110.0",
-         "sequel_adapter": "sqlite", "dataset": "42", "integrated": "42",
-         "iodine_load": "0.8.7"}
+CASES = {"route" => "ok", "sqlite" => "42", "sequel_load" => "5.110.0",
+         "sequel_adapter" => "sqlite", "dataset" => "42", "integrated" => "42",
+         "iodine_load" => "0.8.7"}.freeze
+DIAGNOSTIC_WORDS = %w[error cannot unsupported refusal].freeze
 
+def monotonic
+  Process.clock_gettime(Process::CLOCK_MONOTONIC)
+end
 
-def capture(args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+def capture(*args)
+  out = IO.popen(args.map(&:to_s), chdir: ROOT.to_s, &:read)
+  abort "command failed: #{args.join(" ")}" unless $?.success?
+  out.strip
+end
 
+# Runs args in their own process group, writing stdout and stderr to log.
+# A run that outlives timeout seconds is killed with its whole group.
+def run(args, log, timeout, env = {})
+  start = monotonic
+  pid = Process.spawn(env, *args.map(&:to_s), chdir: ROOT.to_s, out: log.to_s,
+                      err: [:child, :out], pgroup: true)
+  status = nil
+  deadline = start + timeout
+  while status.nil? && monotonic < deadline
+    _, status = Process.wait2(pid, Process::WNOHANG)
+    sleep 0.02 unless status
+  end
+  if status
+    result = status.success? ? "pass" : "failure"
+  else
+    Process.kill("KILL", -pid) rescue nil
+    Process.wait(pid)
+    result = "timeout"
+  end
+  lines = File.read(log, mode: "rb").scrub.strip.lines.map(&:chomp)
+  diagnostic = lines.find do |s|
+    !s.include?("warning:") && DIAGNOSTIC_WORDS.any? { |k| s.downcase.include?(k) }
+  end
+  diagnostic = "Exceeded #{timeout}-second budget" if result == "timeout"
+  {"status" => result, "seconds" => (monotonic - start).round(3),
+   "diagnostic" => diagnostic || lines.last || "", "log" => log.relative_path_from(ROOT).to_s}
+end
 
-def run(args, log, timeout, env=None):
-    start = time.monotonic()
-    with log.open("w") as output:
-        proc = subprocess.Popen(args, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
-                                start_new_session=True, env=env)
-        try:
-            status = "pass" if proc.wait(timeout=timeout) == 0 else "failure"
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            status = "timeout"
-    lines = log.read_text(errors="replace").strip().splitlines()
-    diagnostic = next((s for s in lines if "warning:" not in s and
-                       any(k in s.lower() for k in ("error", "cannot", "unsupported", "refusal"))), "")
-    if status == "timeout":
-        diagnostic = f"Exceeded {timeout}-second budget"
-    return dict(status=status, seconds=round(time.monotonic()-start, 3),
-                diagnostic=diagnostic or (lines[-1] if lines else ""), log=str(log.relative_to(ROOT)))
+def verify(args, name, expected, env = {})
+  log = OUT / "#{name}.log"
+  result = run(args, log, 15, env)
+  if result["status"] == "pass" && File.read(log).strip != expected
+    result.update("status" => "failure", "diagnostic" => "output differs from #{expected.inspect}")
+  end
+  result
+end
 
+def compile_probe(source, name, includes, flags = ["--strict-require"])
+  binary = OUT / name
+  args = [SPIN / "bin/spinel", *flags, *includes, source, "-o", binary]
+  [binary, run(args, OUT / "#{name}.build.log", COMPILE_SECONDS)]
+end
 
-def verify(args, name, expected, env=None):
-    log = OUT / (name + ".log")
-    result = run(args, log, 15, env)
-    if result["status"] == "pass" and log.read_text().strip() != expected:
-        result.update(status="failure", diagnostic="output differs from " + repr(expected))
-    return result
+def median(samples)
+  sorted = samples.sort
+  mid = sorted.length / 2
+  sorted.length.odd? ? sorted[mid] : ((sorted[mid - 1] + sorted[mid]) / 2.0).round(3)
+end
 
+def measure(binary, expected, env, repeats)
+  samples = []
+  repeats.times do
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+    out_r, out_w = IO.pipe
+    pid = Process.spawn(env, binary.to_s, out: out_w, err: File::NULL)
+    out_w.close
+    stdout = out_r.read
+    out_r.close
+    _, status = Process.wait2(pid)
+    samples << ((Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start) / 1_000_000.0).round(3)
+    unless status.success? && stdout.strip == expected
+      return {"status" => "failure", "diagnostic" => "exit #{status.exitstatus}: #{stdout.inspect}"}
+    end
+  end
+  {"status" => "pass", "output" => expected, "samples_ms" => samples, "median_ms" => median(samples)}
+end
 
-def compile_probe(source, name, includes, flags=("--strict-require",)):
-    binary = OUT / name
-    args = [SPIN / "bin/spinel", *flags, *includes, source, "-o", binary]
-    return binary, run(args, OUT / (name + ".build.log"), COMPILE_SECONDS)
-
-
-def measure(binary, expected, env, repeats):
-    samples = []
-    for _ in range(repeats):
-        start = time.perf_counter_ns()
-        try:
-            proc = subprocess.run([binary], capture_output=True, env=env, timeout=15)
-        except subprocess.TimeoutExpired:
-            return dict(status="timeout", diagnostic="15-second execution budget")
-        samples.append(round((time.perf_counter_ns()-start) / 1_000_000, 3))
-        if proc.returncode or proc.stdout.decode().strip() != expected:
-            return dict(status="failure", diagnostic=f"exit {proc.returncode}: {proc.stdout!r} {proc.stderr!r}")
-    return dict(status="pass", output=expected, samples_ms=samples, median_ms=statistics.median(samples))
-
-
-def benchmarks(matrix):
-    for name, expected in (("startup", "ok"), ("cpu", "2487672")):
-        source = ROOT / "probes" / (name + ".rb")
-        matrix["ruby/"+name] = verify(["bundle", "exec", "ruby", source], "ruby-"+name, expected)
-        binary, build = compile_probe(source, name, [])
-        result = dict(build=build, status=build["status"])
-        matrix["native/"+name] = result
-        if build["status"] != "pass":
-            continue
-        for workers in ([1, 5] if name == "cpu" else [1]):
-            sample = measure(binary, expected, dict(os.environ, SPINEL_WORKERS=str(workers)), 7)
-            result[f"workers_{workers}"] = sample
-            if sample["status"] != "pass":
-                result["status"] = sample["status"]
-
+def benchmarks(matrix)
+  {"startup" => "ok", "cpu" => "2487672"}.each do |name, expected|
+    source = ROOT / "probes" / "#{name}.rb"
+    matrix["ruby/#{name}"] = verify(["bundle", "exec", "ruby", source], "ruby-#{name}", expected)
+    binary, build = compile_probe(source, name, [])
+    result = {"build" => build, "status" => build["status"]}
+    matrix["native/#{name}"] = result
+    next if build["status"] != "pass"
+    (name == "cpu" ? [1, 5] : [1]).each do |workers|
+      sample = measure(binary, expected, {"SPINEL_WORKERS" => workers.to_s}, 7)
+      result["workers_#{workers}"] = sample
+      result["status"] = sample["status"] if sample["status"] != "pass"
+    end
+  end
+end
 
 HELLO_OUTPUT = "200 text/plain Hello, world!\n200 text/plain Hello, Ada!\n" \
-    "200 text/plain Hello, Grace!\n404 text/plain"
+  "200 text/plain Hello, Grace!\n404 text/plain"
 
+# Sinatra-style example: direct requests on both runtimes, HTTP on CRuby.
+def hello(matrix, includes)
+  source = ROOT / "examples/hello/probe.rb"
+  matrix["ruby/hello"] = verify(["bundle", "exec", "ruby", source], "ruby-hello", HELLO_OUTPUT)
+  binary, build = compile_probe(source, "hello", includes)
+  matrix["native/hello"] = {"build" => build, "status" => build["status"]}
+  if build["status"] == "pass"
+    result = verify([binary], "native-hello", HELLO_OUTPUT)
+    matrix["native/hello"].update("run" => result, "status" => result["status"])
+  end
+  matrix["ruby/hello.config.ru"] = verify(
+    [RbConfig.ruby, "probes/http_host.rb", "examples/hello/config.ru"], "hello.config.ru", "ok")
+end
 
-def hello(matrix, includes):
-    """Sinatra-style example: direct requests on both runtimes, HTTP on CRuby."""
-    source = ROOT / "examples/hello/probe.rb"
-    matrix["ruby/hello"] = verify(["bundle", "exec", "ruby", source], "ruby-hello", HELLO_OUTPUT)
-    binary, build = compile_probe(source, "hello", includes)
-    matrix["native/hello"] = dict(build=build, status=build["status"])
-    if build["status"] == "pass":
-        result = verify([binary], "native-hello", HELLO_OUTPUT)
-        matrix["native/hello"].update(run=result, status=result["status"])
-    matrix["ruby/hello.config.ru"] = verify(
-        ["ruby", "probes/http_host.rb", "examples/hello/config.ru"], "hello.config.ru", "ok")
+def main
+  abort "Set SPINEL_ROOT to a checkout at #{REV}" if capture("git", "-C", SPIN, "rev-parse", "HEAD") != REV
+  compiler_version = capture(SPIN / "bin/spinel", "--version")
+  abort "Rebuild bin/spinel from the pinned checkout" unless compiler_version.include?(REV[0, 8])
+  specs = JSON.parse(capture("bundle", "exec", "ruby", "-rjson", "-e",
+    "puts Bundler.load.specs.to_h { |s| [s.name, [s.version.to_s, s.full_gem_path]] }.to_json"))
+  # Spinel supplies its own sqlite3 package. Only expose application gem sources.
+  includes = %w[rack roda sequel iodine].flat_map { |gem| ["-I", "#{specs[gem][1]}/lib"] }
+  matrix = {}
+  report = {"platform" => capture("uname", "-srm"), "ruby" => capture("ruby", "-v"), "spinel" => REV,
+            "compiler" => compiler_version,
+            "gems" => specs.transform_values(&:first), "checks" => matrix}
+  CASES.each do |name, expected|
+    source = ROOT / "probes" / "#{name}.rb"
+    matrix["ruby/#{name}"] = verify(["bundle", "exec", "ruby", source], "ruby-#{name}", expected)
+    binary, build = compile_probe(source, name, includes)
+    matrix["native/#{name}"] = {"build" => build, "status" => build["status"]}
+    if build["status"] == "pass"
+      result = verify([binary], "native-#{name}", expected)
+      matrix["native/#{name}"].update("run" => result, "status" => result["status"])
+    end
+  end
+  %w[config.ru config.nru].each do |name|
+    matrix["ruby/#{name}"] = verify([RbConfig.ruby, "probes/http_host.rb", "probes/app/#{name}"], name, "ok")
+  end
+  hello(matrix, includes)
+  source = SPIN / "examples/webrick/server.rb"
+  binary, build = compile_probe(source, "webrick", ["-I", "#{specs["webrick"][1]}/lib"], ["--defer-refusals"])
+  control = {"status" => build["status"], "build" => build}
+  if build["status"] == "pass"
+    result = verify([RbConfig.ruby, "probes/http_host.rb", binary], "native-webrick", "ok")
+    control.update("status" => result["status"], "run" => result)
+  end
+  matrix["native/webrick"] = control
+  benchmarks(matrix)
+  puts JSON.pretty_generate(report)
+  required = %w[native/sqlite native/cpu native/startup]
+  failed = matrix.any? { |k, v| v["status"] != "pass" && (k.start_with?("ruby/") || required.include?(k)) }
+  failed ? 1 : 0
+end
 
-
-def main():
-    if capture(["git", "-C", SPIN, "rev-parse", "HEAD"]) != REV:
-        sys.exit("Set SPINEL_ROOT to a checkout at " + REV)
-    compiler_version = capture([SPIN / "bin/spinel", "--version"])
-    if REV[:8] not in compiler_version:
-        sys.exit("Rebuild bin/spinel from the pinned checkout")
-    specs = json.loads(capture(["bundle", "exec", "ruby", "-rjson", "-e",
-        'puts Bundler.load.specs.to_h { |s| [s.name, [s.version.to_s, s.full_gem_path]] }.to_json']))
-    # Spinel supplies its own sqlite3 package. Only expose application gem sources.
-    includes = [arg for gem in ("rack", "roda", "sequel", "iodine") for arg in ("-I", specs[gem][1]+"/lib")]
-    matrix = {}
-    report = dict(platform=platform.platform(), ruby=capture(["ruby", "-v"]), spinel=REV,
-                  compiler=compiler_version,
-                  gems={k: v[0] for k, v in specs.items()}, checks=matrix)
-    for name, expected in CASES.items():
-        source = ROOT / "probes" / (name + ".rb")
-        matrix["ruby/"+name] = verify(["bundle", "exec", "ruby", source], "ruby-"+name, expected)
-        binary, build = compile_probe(source, name, includes)
-        matrix["native/"+name] = dict(build=build, status=build["status"])
-        if build["status"] == "pass":
-            result = verify([binary], "native-"+name, expected)
-            matrix["native/"+name].update(run=result, status=result["status"])
-    for name in ("config.ru", "config.nru"):
-        matrix["ruby/"+name] = verify(["ruby", "probes/http_host.rb", "probes/app/"+name],
-                                      name, "ok")
-    hello(matrix, includes)
-    source = SPIN / "examples/webrick/server.rb"
-    binary, build = compile_probe(source, "webrick", ["-I", specs["webrick"][1]+"/lib"],
-                                  flags=("--defer-refusals",))
-    control = dict(status=build["status"], build=build)
-    if build["status"] == "pass":
-        result = verify(["ruby", "probes/http_host.rb", binary], "native-webrick", "ok")
-        control.update(status=result["status"], run=result)
-    matrix["native/webrick"] = control
-    benchmarks(matrix)
-    print(json.dumps(report, indent=2))
-    required = {"native/sqlite", "native/cpu", "native/startup"}
-    return int(any(v["status"] != "pass" for k, v in matrix.items()
-                   if k.startswith("ruby/") or k in required))
-
-
-if __name__ == "__main__":
-    OUT.mkdir(exist_ok=True)
-    with (OUT / "probe.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            sys.exit("Another probe run is using this checkout")
-        sys.exit(main())
+OUT.mkdir unless OUT.exist?
+File.open(OUT / "probe.lock", "a") do |lock|
+  abort "Another probe run is using this checkout" unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+  exit main
+end
