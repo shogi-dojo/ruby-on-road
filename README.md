@@ -4,7 +4,6 @@ Road is a Ruby web framework that agents drive from the command line. It aims to
 
 - [docs/blueprint.md](docs/blueprint.md) describes where Road is going: principles, the ideas taken from Rails, Hanami and Roda, the `road` CLI contract, the Spinel rules and the milestones.
 - [docs/server-poc.md](docs/server-poc.md) defines milestone M0: a Road + SQLite app load-tested on a 1-vCPU box.
-- [BASELINE.md](BASELINE.md) is the measured compatibility matrix for the pinned compiler.
 
 ## What runs today
 
@@ -15,12 +14,8 @@ Road is a Ruby web framework that agents drive from the command line. It aims to
 | `lib/road/transport.rb` | Socket transport for the server: epoll/kqueue and raw descriptors through FFI on native builds, `IO.select` and `TCPSocket` on CRuby |
 | `lib/road/sqlite.rb` | `Road::SQLite`: typed statements over libsqlite3 through FFI on native builds, the sqlite3 gem on CRuby |
 | `examples/board/` | The server PoC app ([docs/server-poc.md](docs/server-poc.md)): Road + SQLite, one source for CRuby and the native binary |
-| `bin/board-load`, `bin/board-deploy` | Stepped k6 load with a verdict for each step, and the guarded staging deploy |
-| `probes/road/probe.rb`, `probes/server/`, `examples/board/probe.rb` | Requests whose CRuby and native outputs must match byte for byte |
-| `probes/native_http/` | Benchmark servers comparing Road, StaticRoda and an inline handler on `Road::Server` |
-| `probes/frameworks/` | Which existing frameworks Spinel compiles, with reduced reproducers and a static Roda-compatible core |
-| `probes/bench/` | In-process and wrk benchmarks against Roda, Cuba and MummyNG |
-| `examples/hello/` | The first Sinatra-style example on the Roda fork (CRuby only) |
+| `bin/board-load`, `bin/board-deploy`, `bin/board-vps`, `bin/board-mummy` | Stepped k6 load with a verdict for each step, the guarded staging deploy, the temporary load-test VPS and the MummyNG comparison run |
+| `probes/`, `examples/board/probe.rb` | Requests whose CRuby and native outputs must match byte for byte |
 
 A Road app:
 
@@ -59,15 +54,14 @@ The board PoC is the worked example:
 - Ruby 4.0.10 and Bundler 4.1.0, which run the whole toolchain (no Python needed)
 - a C toolchain and SQLite development headers
 - Spinel, built from commit [`300660eb1ca64d84a3a1b954635ab5a5dfb5921f`](https://github.com/matz/spinel/tree/300660eb1) following its build instructions. Build the compiler and its runtime packages from that checkout, then set `SPINEL_ROOT` to its absolute directory. The default is a sibling checkout named `spinel`.
-- optional: `wrk` and `k6` for load tests (`brew install wrk k6`)
+- optional: `k6` for load tests (`brew install k6`)
 
 ## Verify
 
     bundle install
     SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
-    SPINEL_ROOT=/path/to/spinel probes/frameworks/run static_roda static_roda_full
 
-`bin/probe` checks the pinned compiler and then runs each fixture on CRuby. It compiles each fixture natively within a 30-second budget, runs the binary and compares the outputs. It also checks the Rack configs over real HTTP with `probes/http_host.rb`, and measures native startup and CPU. It also compiles the Road parity probes (`probes/road`, `probes/server`, `probes/sqlite_app.rb`, `examples/board/probe.rb`) and requires each native output to equal its CRuby output. It exits nonzero when a CRuby check fails, when any Road parity check fails, or when the native SQLite, startup or CPU check fails. Exploratory compiler failures and timeouts stay visible in the report. Raw logs and binaries live in `build/`.
+`bin/probe` checks the pinned compiler, then runs each parity probe (`probes/road`, `probes/server`, `probes/road_sqlite.rb`, `examples/board/probe.rb`) on CRuby, compiles it natively within a 30-second budget, and requires the native output to equal the CRuby output byte for byte. It exits nonzero when any check fails. Raw logs and binaries live in `build/`.
 
 To check one probe directly, for example Road's:
 
@@ -79,4 +73,4 @@ To check one probe directly, for example Road's:
 
 See [AGENTS.md](AGENTS.md). Add a probe beside each feature, compare its CRuby output with the actual native executable, and record the compiler revision and any refusals.
 
-Notes from each spike live in `notes/`. That folder is local and not committed. The committed conclusions are in `docs/` and `BASELINE.md`.
+The earlier spikes (Roda, Sequel, Iodine and other frameworks under Spinel, the static Roda core, the first native HTTP servers and benchmarks, and the compatibility matrix) live in `notes/research/`, which is local and not committed. The conclusions that still matter are in `docs/`.

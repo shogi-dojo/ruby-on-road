@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# Runs the MummyNG hello server (probes/bench/mummy_hello.nim, shogi-dojo/mummy at ../mummy)
+# Runs the MummyNG hello server (examples/board/load/mummy_hello.nim, shogi-dojo/mummy at ../mummy)
 # on the board VPS in place of road-board.service, so k6 can compare both on the same box.
 #
 #   BOARD_ENV=.env.board-vps bin/board-mummy up [--workers 1]   # build, stop road-board, start mummy on BIND:PORT
@@ -56,7 +56,7 @@ SH
 rsync = ->(src, dst) { system("rsync", "-a", "--delete", src, "#{host}:#{dst}") or abort "rsync #{src} failed" }
 rsync.(File.join(MUMMY, "src/"), "/opt/road/mummy/src/")
 dep_dirs.each { |d| rsync.(d + "/", "/opt/road/mummy/deps/#{File.basename(d).split("-")[0]}/") }
-rsync.(File.join(ROOT, "probes/bench/mummy_hello.nim"), "/opt/road/mummy/mummy_hello.nim")
+rsync.(File.join(ROOT, "examples/board/load/mummy_hello.nim"), "/opt/road/mummy/mummy_hello.nim")
 
 paths = (["/opt/road/mummy/src"] + DEPS.map { |d| "/opt/road/mummy/deps/#{d}" }).map { |p| "--path:#{p}" }.join(" ")
 Staging.run_script(env, <<~SH) or abort "building or starting mummy failed"

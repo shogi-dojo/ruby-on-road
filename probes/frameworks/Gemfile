@@ -1,9 +1,0 @@
-# Spike only: candidate routers for native compilation. The app's Gemfile is separate.
-source "https://rubygems.org"
-gem "rack", "3.2.9"
-gem "mustermann"
-gem "sinatra"
-gem "hanami-router"
-gem "cuba"
-gem "syro"
-gem "roda", git: "https://github.com/shogi-dojo/roda.git", ref: "a1bcaf4c4816267603d009d65ce9a4f3296b71d3"

@@ -1,5 +1,6 @@
 #!/usr/bin/env ruby
-# Run pinned compatibility fixtures. Keep build logs for each native path.
+# Road parity gate: every probe runs on CRuby and as a native binary from the pinned
+# Spinel, and the two outputs must match byte for byte. Logs and binaries go to build/.
 #
 #   SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
 require "json"
@@ -11,9 +12,6 @@ OUT = ROOT / "build"
 SPIN = Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
 REV = "300660eb1ca64d84a3a1b954635ab5a5dfb5921f"
 COMPILE_SECONDS = 30
-CASES = {"route" => "ok", "sqlite" => "42", "sequel_load" => "5.110.0",
-         "sequel_adapter" => "sqlite", "dataset" => "42", "integrated" => "42",
-         "iodine_load" => "0.8.7"}.freeze
 DIAGNOSTIC_WORDS = %w[error cannot unsupported refusal].freeze
 
 def monotonic
@@ -54,7 +52,7 @@ def run(args, log, timeout, env = {})
    "diagnostic" => diagnostic || lines.last || "", "log" => log.relative_path_from(ROOT).to_s}
 end
 
-def verify(args, name, expected, env = {}, timeout = 15)
+def verify(args, name, expected, env = {}, timeout = 60)
   log = OUT / "#{name}.log"
   result = run(args, log, timeout, env)
   if result["status"] == "pass" && File.read(log).strip != expected
@@ -63,95 +61,35 @@ def verify(args, name, expected, env = {}, timeout = 15)
   result
 end
 
-def compile_probe(source, name, includes, flags = ["--strict-require"])
+def compile_probe(source, name, flags = ["--strict-require"])
   binary = OUT / name
-  args = [SPIN / "bin/spinel", *flags, *includes, source, "-o", binary]
+  args = [SPIN / "bin/spinel", *flags, source, "-o", binary]
   [binary, run(args, OUT / "#{name}.build.log", COMPILE_SECONDS)]
-end
-
-def median(samples)
-  sorted = samples.sort
-  mid = sorted.length / 2
-  sorted.length.odd? ? sorted[mid] : ((sorted[mid - 1] + sorted[mid]) / 2.0).round(3)
-end
-
-def measure(binary, expected, env, repeats)
-  samples = []
-  repeats.times do
-    start = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
-    out_r, out_w = IO.pipe
-    pid = Process.spawn(env, binary.to_s, out: out_w, err: File::NULL)
-    out_w.close
-    stdout = out_r.read
-    out_r.close
-    _, status = Process.wait2(pid)
-    samples << ((Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) - start) / 1_000_000.0).round(3)
-    unless status.success? && stdout.strip == expected
-      return {"status" => "failure", "diagnostic" => "exit #{status.exitstatus}: #{stdout.inspect}"}
-    end
-  end
-  {"status" => "pass", "output" => expected, "samples_ms" => samples, "median_ms" => median(samples)}
-end
-
-def benchmarks(matrix)
-  {"startup" => "ok", "cpu" => "2487672"}.each do |name, expected|
-    source = ROOT / "probes" / "#{name}.rb"
-    matrix["ruby/#{name}"] = verify(["bundle", "exec", "ruby", source], "ruby-#{name}", expected)
-    binary, build = compile_probe(source, name, [])
-    result = {"build" => build, "status" => build["status"]}
-    matrix["native/#{name}"] = result
-    next if build["status"] != "pass"
-    (name == "cpu" ? [1, 5] : [1]).each do |workers|
-      sample = measure(binary, expected, {"SPINEL_WORKERS" => workers.to_s}, 7)
-      result["workers_#{workers}"] = sample
-      result["status"] = sample["status"] if sample["status"] != "pass"
-    end
-  end
-end
-
-HELLO_OUTPUT = "200 text/plain Hello, world!\n200 text/plain Hello, Ada!\n" \
-  "200 text/plain Hello, Grace!\n404 text/plain"
-
-# Sinatra-style example: direct requests on both runtimes, HTTP on CRuby.
-def hello(matrix, includes)
-  source = ROOT / "examples/hello/probe.rb"
-  matrix["ruby/hello"] = verify(["bundle", "exec", "ruby", source], "ruby-hello", HELLO_OUTPUT)
-  binary, build = compile_probe(source, "hello", includes)
-  matrix["native/hello"] = {"build" => build, "status" => build["status"]}
-  if build["status"] == "pass"
-    result = verify([binary], "native-hello", HELLO_OUTPUT)
-    matrix["native/hello"].update("run" => result, "status" => result["status"])
-  end
-  matrix["ruby/hello.config.ru"] = verify(
-    [RbConfig.ruby, "probes/http_host.rb", "examples/hello/config.ru"], "hello.config.ru", "ok")
 end
 
 # Road parity: each probe runs on CRuby, compiles natively, and the native output must
 # equal the CRuby output byte for byte. ruby_args and native_args build the commands;
 # native_args receives the compiled binary.
-ROAD_PARITY = [
-  ["road", "probes/road/probe.rb", [], ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }],
-  ["server", "probes/server/app.rb", [],
+PARITY = [
+  ["road", "probes/road/probe.rb", ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }],
+  ["server", "probes/server/app.rb",
    ->(src) { [RbConfig.ruby, "probes/server/check.rb", RbConfig.ruby, src] },
    ->(bin) { [RbConfig.ruby, "probes/server/check.rb", bin] }],
-  ["sqlite_app", "probes/sqlite_app.rb", [],
-   ->(src) { ["bundle", "exec", "ruby", src, "build/sqlite_app-ruby.db"] }, ->(bin) { [bin, "build/sqlite_app-native.db"] }],
-  ["road_sqlite", "probes/road_sqlite.rb", [],
+  ["road_sqlite", "probes/road_sqlite.rb",
    ->(src) { ["bundle", "exec", "ruby", src, "build/road_sqlite-ruby.db"] }, ->(bin) { [bin, "build/road_sqlite-native.db"] }],
-  ["board", "examples/board/probe.rb", [],
-   ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }]
+  ["board", "examples/board/probe.rb", ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }]
 ].freeze
 
-def road_parity(matrix)
+def parity(matrix)
   (OUT / "board").mkpath
-  ROAD_PARITY.each do |name, path, flags, ruby_args, native_args|
+  PARITY.each do |name, path, ruby_args, native_args|
     source = ROOT / path
     ruby_log = OUT / "ruby-#{name}.log"
     matrix["ruby/#{name}"] = run(ruby_args.call(source), ruby_log, 60)
-    binary, build = compile_probe(source, "road-#{name}", flags)
+    binary, build = compile_probe(source, "road-#{name}")
     matrix["native/#{name}"] = {"build" => build, "status" => build["status"]}
     next if build["status"] != "pass" || matrix["ruby/#{name}"]["status"] != "pass"
-    result = verify(native_args.call(binary), "native-#{name}", File.read(ruby_log).strip, {}, 60)
+    result = verify(native_args.call(binary), "native-#{name}", File.read(ruby_log).strip)
     matrix["native/#{name}"].update("run" => result, "status" => result["status"])
   end
 end
@@ -160,42 +98,12 @@ def main
   abort "Set SPINEL_ROOT to a checkout at #{REV}" if capture("git", "-C", SPIN, "rev-parse", "HEAD") != REV
   compiler_version = capture(SPIN / "bin/spinel", "--version")
   abort "Rebuild bin/spinel from the pinned checkout" unless compiler_version.include?(REV[0, 8])
-  specs = JSON.parse(capture("bundle", "exec", "ruby", "-rjson", "-e",
-    "puts Bundler.load.specs.to_h { |s| [s.name, [s.version.to_s, s.full_gem_path]] }.to_json"))
-  # Spinel supplies its own sqlite3 package. Only expose application gem sources.
-  includes = %w[rack roda sequel iodine].flat_map { |gem| ["-I", "#{specs[gem][1]}/lib"] }
   matrix = {}
   report = {"platform" => capture("uname", "-srm"), "ruby" => capture("ruby", "-v"), "spinel" => REV,
-            "compiler" => compiler_version,
-            "gems" => specs.transform_values(&:first), "checks" => matrix}
-  CASES.each do |name, expected|
-    source = ROOT / "probes" / "#{name}.rb"
-    matrix["ruby/#{name}"] = verify(["bundle", "exec", "ruby", source], "ruby-#{name}", expected)
-    binary, build = compile_probe(source, name, includes)
-    matrix["native/#{name}"] = {"build" => build, "status" => build["status"]}
-    if build["status"] == "pass"
-      result = verify([binary], "native-#{name}", expected)
-      matrix["native/#{name}"].update("run" => result, "status" => result["status"])
-    end
-  end
-  %w[config.ru config.nru].each do |name|
-    matrix["ruby/#{name}"] = verify([RbConfig.ruby, "probes/http_host.rb", "probes/app/#{name}"], name, "ok")
-  end
-  hello(matrix, includes)
-  road_parity(matrix)
-  source = SPIN / "examples/webrick/server.rb"
-  binary, build = compile_probe(source, "webrick", ["-I", "#{specs["webrick"][1]}/lib"], ["--defer-refusals"])
-  control = {"status" => build["status"], "build" => build}
-  if build["status"] == "pass"
-    result = verify([RbConfig.ruby, "probes/http_host.rb", binary], "native-webrick", "ok")
-    control.update("status" => result["status"], "run" => result)
-  end
-  matrix["native/webrick"] = control
-  benchmarks(matrix)
+            "compiler" => compiler_version, "checks" => matrix}
+  parity(matrix)
   puts JSON.pretty_generate(report)
-  required = %w[native/sqlite native/cpu native/startup] + ROAD_PARITY.map { |name, *| "native/#{name}" }
-  failed = matrix.any? { |k, v| v["status"] != "pass" && (k.start_with?("ruby/") || required.include?(k)) }
-  failed ? 1 : 0
+  matrix.any? { |_, v| v["status"] != "pass" } ? 1 : 0
 end
 
 OUT.mkdir unless OUT.exist?

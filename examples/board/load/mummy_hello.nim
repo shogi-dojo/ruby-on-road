@@ -1,5 +1,5 @@
 # The hello app on MummyNG (shogi-dojo/mummy v0.7.0-dojo.1), for the same ab load.
-# nim c --mm:orc --threads:on -d:release --path:../mummy/src probes/bench/mummy_hello.nim
+# nim c --mm:orc --threads:on -d:release --path:../mummy/src examples/board/load/mummy_hello.nim
 import std/[os, strutils], mummy, mummy/routers
 
 proc hello(request: Request) =

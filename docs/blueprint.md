@@ -22,7 +22,7 @@ Every framework we measured carries design decisions that either stop Spinel fro
 - Hanami loads code through Zeitwerk and dry-rb containers.
 - Rails is all of these at once.
 
-We can patch around single cases (see `probes/frameworks/patches`), but a compiled framework needs the rules built into its shape. Road starts from those rules. The notes in `notes/` record the measurements behind each decision.
+We can patch around single cases (the framework spikes in `notes/` carry such patches), but a compiled framework needs the rules built into its shape. Road starts from those rules. The notes in `notes/` record the measurements behind each decision.
 
 What we measured with Road so far, on one Apple M1 Max core with Spinel `300660eb1`:
 
