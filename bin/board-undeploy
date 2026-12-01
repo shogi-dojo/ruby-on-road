@@ -16,6 +16,10 @@ end.parse!
 script = <<~SH
   systemctl disable --now road-board 2>/dev/null || true
   rm -f /etc/systemd/system/road-board.service
+  if [ -f /opt/road/ufw-allowed ]; then
+    while read -r from port; do ufw delete allow from "$from" to any port "$port" proto tcp || true; done < /opt/road/ufw-allowed
+    rm -f /opt/road/ufw-allowed
+  fi
   systemctl daemon-reload
   #{opts[:purge] ? "rm -rf /opt/road /var/lib/road-board /var/lib/private/road-board" : "true"}
   echo "road-board removed#{opts[:purge] ? " and purged" : ""}"

@@ -2,6 +2,7 @@
 # Builds and starts the board PoC on the staging VPS (docs/server-poc.md).
 #
 #   bin/board-deploy [--dry-run] [--install-deps] [--bind 127.0.0.1] [--port 18080] [--workers 1]
+#                    [--allow-from CIDR]   # also open the port in the host's ufw for that source
 #
 # Reads .env.board-staging (see tools/staging.rb), refuses REFUSE_HOST, and runs GUARD on
 # the host before changing anything. Builds on the host itself, so the binary matches its
@@ -15,15 +16,19 @@ require_relative "../tools/staging"
 ROOT = File.expand_path("..", __dir__)
 SPINEL_REV = File.read(File.join(ROOT, "bin/probe"))[/^REV = "(\h{40})"/, 1] or abort "no REV in bin/probe"
 SPINEL_REPO = "https://github.com/matz/spinel.git"
-DEPS = %w[build-essential git curl pkg-config libsqlite3-dev rsync].freeze
+DEPS = %w[build-essential git curl pkg-config libsqlite3-dev rsync ruby].freeze # ruby: Spinel's make runs generators
 
-opts = {dry_run: false, install_deps: false, bind: "127.0.0.1", port: 18080, workers: 1}
+opts = {dry_run: false, install_deps: false, bind: "127.0.0.1", port: 18080, workers: 1, allow_from: nil}
 OptionParser.new do |o|
   o.on("--dry-run") { opts[:dry_run] = true }
   o.on("--install-deps", "apt-get install #{DEPS.join(" ")} on the host") { opts[:install_deps] = true }
   o.on("--bind ADDR") { |v| opts[:bind] = v }
   o.on("--port N", Integer) { |v| opts[:port] = v }
   o.on("--workers N", Integer) { |v| opts[:workers] = v }
+  o.on("--allow-from CIDR", "open the port in the host's ufw for this source only") do |v|
+    abort "--allow-from takes an IPv4 address or CIDR" unless v.match?(%r{\A\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?\z})
+    opts[:allow_from] = v
+  end
 end.parse!
 
 unit = File.read(File.join(ROOT, "examples/board/deploy/road-board.service"))
@@ -31,11 +36,12 @@ unit = File.read(File.join(ROOT, "examples/board/deploy/road-board.service"))
 
 prepare = <<~SH
   missing=""
-  for tool in cc make git curl pkg-config rsync; do command -v "$tool" >/dev/null || missing="$missing $tool"; done
+  for tool in cc make git curl pkg-config rsync ruby; do command -v "$tool" >/dev/null || missing="$missing $tool"; done
   pkg-config --exists sqlite3 || missing="$missing libsqlite3-dev"
   if [ -n "$missing" ]; then
     if [ "#{opts[:install_deps]}" = "true" ]; then
-      DEBIAN_FRONTEND=noninteractive apt-get install -y #{DEPS.join(" ")}
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq #{DEPS.join(" ")}
     else
       echo "missing on host:$missing (rerun with --install-deps to apt-get install them)" >&2
       exit 1
@@ -59,6 +65,7 @@ build_and_start = <<~SH
   mv /opt/road/bin/board-server.new /opt/road/bin/board-server
   printf '%s' #{Shellwords.escape(unit)} > /etc/systemd/system/road-board.service
   systemctl daemon-reload
+  #{opts[:allow_from] ? "if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow from #{opts[:allow_from]} to any port #{opts[:port]} proto tcp; echo '#{opts[:allow_from]} #{opts[:port]}' >> /opt/road/ufw-allowed; fi" : "true"}
   systemctl enable --quiet road-board
   systemctl restart road-board
   for i in $(seq 1 100); do curl -sf -o /dev/null http://127.0.0.1:#{opts[:port]}/health && break; sleep 0.2; done
