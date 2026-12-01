@@ -53,6 +53,31 @@ rescue Road::SQLiteError => e
   puts "step error: #{e.message}"
 end
 
+# A statement stepped to a row and left there keeps its read snapshot open. Once another
+# connection commits, a write on this connection fails with "database is locked"
+# (SQLITE_BUSY_SNAPSHOT) whatever the busy timeout, and the WAL cannot be checkpointed.
+# Resetting the statement after reading releases the snapshot.
+other = Road::SQLite.new(path)
+other.exec("PRAGMA busy_timeout=100")
+peek = other.prepare("SELECT title FROM notes WHERE id = ?")
+write = other.prepare("INSERT INTO notes (title, n) VALUES (?, 0)")
+[false, true].each do |release|
+  peek.reset.bind_int(1, 1)
+  peek.step
+  peek.reset if release
+  insert.reset.bind_text(1, "from db").bind_int(2, 0)
+  insert.step
+  begin
+    write.reset.bind_text(1, "from other")
+    write.step
+    puts "write after #{release ? "a reset" : "an open"} read: ok"
+  rescue Road::SQLiteError => e
+    puts "write after #{release ? "a reset" : "an open"} read: #{e.message}"
+  end
+end
+[peek, write].each(&:close)
+other.close
+
 [insert, select, count, dup].each(&:close)
 db.close
 puts "closed"
