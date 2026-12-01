@@ -103,7 +103,7 @@ def hello(matrix, includes):
         result = verify([binary], "native-hello", HELLO_OUTPUT)
         matrix["native/hello"].update(run=result, status=result["status"])
     matrix["ruby/hello.config.ru"] = verify(
-        [sys.executable, "probes/http_host.py", "examples/hello/config.ru"], "hello.config.ru", "ok")
+        ["ruby", "probes/http_host.rb", "examples/hello/config.ru"], "hello.config.ru", "ok")
 
 
 def main():
@@ -129,7 +129,7 @@ def main():
             result = verify([binary], "native-"+name, expected)
             matrix["native/"+name].update(run=result, status=result["status"])
     for name in ("config.ru", "config.nru"):
-        matrix["ruby/"+name] = verify([sys.executable, "probes/http_host.py", "probes/app/"+name],
+        matrix["ruby/"+name] = verify(["ruby", "probes/http_host.rb", "probes/app/"+name],
                                       name, "ok")
     hello(matrix, includes)
     source = SPIN / "examples/webrick/server.rb"
@@ -137,7 +137,7 @@ def main():
                                   flags=("--defer-refusals",))
     control = dict(status=build["status"], build=build)
     if build["status"] == "pass":
-        result = verify([sys.executable, "probes/http_host.py", binary], "native-webrick", "ok")
+        result = verify(["ruby", "probes/http_host.rb", binary], "native-webrick", "ok")
         control.update(status=result["status"], run=result)
     matrix["native/webrick"] = control
     benchmarks(matrix)
