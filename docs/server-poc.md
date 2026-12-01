@@ -120,7 +120,27 @@ Raw throughput:
 
 | Date | Target | Runtime | Endpoint | Highest passing rate (req/s) | p95 |
 | --- | --- | --- | --- | ---: | ---: |
-| | | | | | |
+| 2026-12-01 | local | native, 1 worker | `/api/posts/:id` | 40,000 (49k delivered at the 60k step) | 3.8 ms |
+| 2026-12-01 | local | CRuby 4.0.10 + YJIT, Iodine `-w 1 -t 1` | `/api/posts/:id` | 20,000 (40k delivered at the 60k step) | 0.4 ms |
+| 2026-12-01 | local | native, 1 worker | `/` | 20,000 in the first run, 10,000 in a rerun (17–22k delivered) | 3.5 ms |
+| 2026-12-01 | local | CRuby 4.0.10 + YJIT, Iodine `-w 1 -t 1` | `/` | 10,000 (17k delivered) | 0.5 ms |
+
+## Local findings (2026-12-01)
+
+Setup: Apple M1 Max, Spinel `300660eb1`, 10,000 seeded posts, and k6 2.3 with up to 2,000 VUs on the same machine. Each raw step climbs for 10 s and holds for 30 s. Local results only rank the runtimes, because k6 competes for the same cores. The staging run is the real test.
+
+- **Per CPU-second (wrk, 64 connections)**, single-threaded native versus CRuby + YJIT on Iodine, which uses about 1.5 cores for one worker:
+
+  | Endpoint | Native | CRuby + YJIT |
+  | --- | ---: | ---: |
+  | `/health` | 122k | 59k |
+  | `/api/posts/:id` | 70k | 39k |
+  | `/` | 25k | 15k |
+
+  RSS is 6–8 MB native against about 74 MB on CRuby.
+- **Accepting one connection per wake starved new connections under load.** With 2,000 connections, native `/api` stalled at 22k req/s with connect timeouts. `Road::Server` now drains up to 256 pending accepts per wake and asks for a 1,024 backlog. After that change it delivers 40k (passing) to 49k with no errors.
+- **SQLite pulled in the threaded runtime.** The sqlite3 package creates a `Mutex` for fork tracking, and any `Mutex` links Spinel's threaded runtime. That costs 3% on `/health`, 13% on `/api` and 25% on `/`. `examples/board/spinel/sqlite3/fork_safety.rb` shadows it in native builds. This is safe because the board never shares a connection across `fork`.
+- **`IO.select` is `poll()` in Spinel**, rebuilt on every call, so each pass costs O(open connections). This did not limit the 2,000-connection runs, but the 4,000+ VU users scenario on staging may show it. An epoll/kqueue poller is the next server step if it does.
 
 ## Optimizations to try after the first run
 
