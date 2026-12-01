@@ -61,7 +61,7 @@ SH
 
 build_and_start = <<~SH
   cd /opt/road/src
-  nice -n 19 /opt/road/spinel/bin/spinel --strict-require -I examples/board/spinel examples/board/bin/server.rb -o /opt/road/bin/board-server.new
+  nice -n 19 /opt/road/spinel/bin/spinel --strict-require examples/board/bin/server.rb -o /opt/road/bin/board-server.new
   mv /opt/road/bin/board-server.new /opt/road/bin/board-server
   printf '%s' #{Shellwords.escape(unit)} > /etc/systemd/system/road-board.service
   systemctl daemon-reload

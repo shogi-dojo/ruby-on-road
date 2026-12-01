@@ -136,7 +136,9 @@ ROAD_PARITY = [
    ->(bin) { [RbConfig.ruby, "probes/server/check.rb", bin] }],
   ["sqlite_app", "probes/sqlite_app.rb", [],
    ->(src) { ["bundle", "exec", "ruby", src, "build/sqlite_app-ruby.db"] }, ->(bin) { [bin, "build/sqlite_app-native.db"] }],
-  ["board", "examples/board/probe.rb", ["-I", "examples/board/spinel"],
+  ["road_sqlite", "probes/road_sqlite.rb", [],
+   ->(src) { ["bundle", "exec", "ruby", src, "build/road_sqlite-ruby.db"] }, ->(bin) { [bin, "build/road_sqlite-native.db"] }],
+  ["board", "examples/board/probe.rb", [],
    ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }]
 ].freeze
 
