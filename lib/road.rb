@@ -51,6 +51,29 @@ class Road
     out.force_encoding("UTF-8")
   end
 
+  # Parses "a=1&b=two+words" (query strings and urlencoded form bodies) into a Hash of
+  # unescaped Strings. A key without "=" maps to "". Later duplicates win.
+  def self.parse_pairs(qs)
+    parsed = {}
+    return parsed if qs.empty?
+    pos = 0; qlen = qs.bytesize
+    while pos <= qlen
+      amp = qs.index("&", pos)
+      pair_end = amp || qlen
+      if pair_end > pos
+        eq = qs.index("=", pos)
+        if eq && eq < pair_end
+          parsed[unescape(qs[pos, eq - pos])] = unescape(qs[eq + 1, pair_end - eq - 1])
+        else
+          parsed[unescape(qs[pos, pair_end - pos])] = ""
+        end
+      end
+      break if amp.nil?
+      pos = amp + 1
+    end
+    parsed
+  end
+
   def self.seg_match?(path, pos, len, key)
     return false unless key.bytesize == len
     i = 0
@@ -109,26 +132,7 @@ class Road
 
     def query
       return @query if @query
-      parsed = {}
-      qs = @query_string
-      unless qs.empty?
-        pos = 0; qlen = qs.bytesize
-        while pos <= qlen
-          amp = qs.index("&", pos)
-          pair_end = amp || qlen
-          if pair_end > pos
-            eq = qs.index("=", pos)
-            if eq && eq < pair_end
-              parsed[Road.unescape(qs[pos, eq - pos])] = Road.unescape(qs[eq + 1, pair_end - eq - 1])
-            else
-              parsed[Road.unescape(qs[pos, pair_end - pos])] = ""
-            end
-          end
-          break if amp.nil?
-          pos = amp + 1
-        end
-      end
-      @query = parsed
+      @query = Road.parse_pairs(@query_string)
     end
 
     def header(name)
