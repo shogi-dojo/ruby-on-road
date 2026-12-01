@@ -8,6 +8,11 @@ class ProbeApp < Road
     res.text "root"
   end
 
+  get "/boom" do |_req, res|
+    res["x-echo"] = "set before the error"
+    raise ArgumentError, "boom"
+  end
+
   get "/hello/:name" do |_req, res, name|
     res.text "Hello, #{name}!"
   end
@@ -153,4 +158,5 @@ show_serve("form POST /form raw UTF-8", "POST", "/form", "", "", "title=café".b
 show_serve("form POST /form empty", "POST", "/form", "", "", "")
 show_serve("json GET /api/item/7", "GET", "/api/item/7")
 show_rack("rack POST /form", {"REQUEST_METHOD" => "POST", "PATH_INFO" => "/form", "QUERY_STRING" => "", "rack.input" => StringIO.new("title=a%3Cb&body=x+y")})
+show_serve("serve GET /boom (action raises)", "GET", "/boom")
 puts "version: #{Road::VERSION} semver=#{Road::VERSION.match?(/\A\d+\.\d+\.\d+\z/)}"

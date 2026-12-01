@@ -280,7 +280,7 @@ class Road
       node = find(req.path, values)
       route = node&.routes&.[](req.method)
       if route
-        route.call(req, res, values)
+        run(route, req, res, values)
       elsif node
         res.status = 405
         res["allow"] = node.allow
@@ -288,6 +288,16 @@ class Road
         res.status = 404
       end
       res
+    end
+
+    # An action that raises answers 500 and is logged to stderr; the process keeps serving.
+    def run(route, req, res, values)
+      route.call(req, res, values)
+    rescue StandardError => e
+      $stderr.puts "#{req.method} #{req.path}: #{e.message} (#{e.class})"
+      res.reset
+      res.status = 500
+      res.text "Internal Server Error"
     end
 
     def find(path, values)
