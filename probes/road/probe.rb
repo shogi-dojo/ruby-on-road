@@ -70,6 +70,18 @@ class ProbeApp < Road
   get "/files/*path" do |req, res, path|
     res.text "splat:#{path} named=#{req.param("path")}"
   end
+
+  # Form, HTML and JSON helpers; x-echo reports the content type set by the helper.
+  post "/form" do |req, res|
+    f = req.form
+    res.html "<h1>#{Road.h(f["title"])}</h1><p>#{Road.h(f["body"])}</p><i>#{f.size}</i>"
+    res["x-echo"] = res["content-type"]
+  end
+
+  get "/api/item/:id" do |_req, res, id|
+    res.json "{\"id\":#{id.to_i},\"name\":\"#{Road.h("a&b")}\"}"
+    res["x-echo"] = res["content-type"]
+  end
 end
 
 def show_serve(label, method, path, query = "", head = "", body = "")
@@ -133,3 +145,11 @@ show_rack("rack 5 params", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/org/g/te
 
 # Percent-encoded UTF-8 decodes to valid UTF-8 that joins with UTF-8 literals.
 show_serve("query GET /greet UTF-8", "GET", "/greet", "greeting=%C3%9Cber&name=caf%C3%A9+%E2%9C%93")
+
+# Helpers: urlencoded form with escaping and UTF-8, raw UTF-8 bytes, empty body, JSON.
+show_serve("form POST /form", "POST", "/form", "", "Content-Type: application/x-www-form-urlencoded",
+  "title=%3Cscript%3Ealert(1)%3C%2Fscript%3E&body=Tom+%26+%22Jerry%22+%C3%9C+it%27s")
+show_serve("form POST /form raw UTF-8", "POST", "/form", "", "", "title=café".b + "&body=&flag")
+show_serve("form POST /form empty", "POST", "/form", "", "", "")
+show_serve("json GET /api/item/7", "GET", "/api/item/7")
+show_rack("rack POST /form", {"REQUEST_METHOD" => "POST", "PATH_INFO" => "/form", "QUERY_STRING" => "", "rack.input" => StringIO.new("title=a%3Cb&body=x+y")})

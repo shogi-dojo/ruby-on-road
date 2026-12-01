@@ -74,6 +74,35 @@ class Road
     parsed
   end
 
+  # Escapes & < > " ' for HTML text and attribute values. Returns str itself when
+  # nothing needs escaping, so the common case allocates nothing.
+  def self.h(str)
+    s = str.to_s
+    return s unless s.include?("&") || s.include?("<") || s.include?(">") || s.include?("\"") || s.include?("'")
+    out = +""
+    i = 0
+    run = 0
+    len = s.bytesize
+    while i < len
+      b = s.getbyte(i)
+      rep = nil
+      if b == 38 then rep = "&amp;"
+      elsif b == 60 then rep = "&lt;"
+      elsif b == 62 then rep = "&gt;"
+      elsif b == 34 then rep = "&quot;"
+      elsif b == 39 then rep = "&#39;"
+      end
+      if rep
+        out << s.byteslice(run, i - run) if i > run
+        out << rep
+        run = i + 1
+      end
+      i += 1
+    end
+    out << s.byteslice(run, len - run) if len > run
+    out
+  end
+
   def self.seg_match?(path, pos, len, key)
     return false unless key.bytesize == len
     i = 0
@@ -89,13 +118,13 @@ class Road
 
     def initialize
       @method = ""; @path = ""; @query_string = ""; @head = ""; @body = ""
-      @body_loaded = true; @env = nil; @query = nil
+      @body_loaded = true; @env = nil; @query = nil; @form = nil
       @params = []; @param_names = nil
     end
 
     def reset(method, path, query_string, head, body, env = nil, body_loaded = true)
       @method = method; @path = path; @query_string = query_string
-      @head = head; @body = body; @body_loaded = body_loaded; @env = env; @query = nil
+      @head = head; @body = body; @body_loaded = body_loaded; @env = env; @query = nil; @form = nil
       @params.clear unless @params.empty?
       @param_names = nil
       self
@@ -133,6 +162,14 @@ class Road
     def query
       return @query if @query
       @query = Road.parse_pairs(@query_string)
+    end
+
+    # The urlencoded body as a Hash of Strings (application/x-www-form-urlencoded).
+    def form
+      return @form if @form
+      raw = body
+      raw = raw.dup.force_encoding("UTF-8") unless raw.encoding == Encoding::UTF_8
+      @form = Road.parse_pairs(raw)
     end
 
     def header(name)
@@ -206,6 +243,15 @@ class Road
       end
       @has_headers = true; @header_keys << k; @header_vals << v
       v
+    end
+
+    def html(str)
+      @content_type = "text/html; charset=utf-8"; @body = str; @body_owned = false; nil
+    end
+
+    # str is already-encoded JSON.
+    def json(str)
+      @content_type = "application/json"; @body = str; @body_owned = false; nil
     end
 
     def text(str)
