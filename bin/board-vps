@@ -5,6 +5,8 @@
 #   bin/board-vps status               show the box and the PoC snapshots
 #   bin/board-vps snapshot             snapshot the box after a deploy, for a quick restore later
 #   bin/board-vps down                 delete the box and its firewall group (snapshots stay)
+#   bin/board-vps loadgen-up           add a k6 load generator in the same region (4 vCPU)
+#   bin/board-vps loadgen-down         delete the load generator and its openings
 #
 # The box is the "$12 server": vhp-1c-2gb-amd (1 AMD vCPU, 2 GB, $12/month, billed hourly)
 # in Warsaw on Debian 13, the same plan family, region and OS as dojo-platform staging.
@@ -16,6 +18,10 @@
 #   BOARD_ENV=.env.board-vps bin/board-deploy --install-deps --bind 0.0.0.0
 #   BOARD_ENV=.env.board-vps bin/board-load --target staging --label native
 #   bin/board-vps snapshot && bin/board-vps down
+#
+# Loading the box from a home connection measures the connection (about 25 ms away, a
+# few MB/s). loadgen-up adds a temporary k6 machine next to it; bin/board-load then runs
+# k6 there over SSH (LOADGEN_HOST in .env.board-vps). Delete it after the runs.
 #
 # Needs vultr-cli configured (~/.vultr-cli.yaml) and the account's SSH key in ~/.ssh.
 require "json"
@@ -30,6 +36,10 @@ REGION = ENV.fetch("VPS_REGION", "waw")
 PLAN = ENV.fetch("VPS_PLAN", "vhp-1c-2gb-amd")
 OS_ID = ENV.fetch("VPS_OS", "2625") # Debian 13 x64 (trixie)
 PORT = "18080"
+LOADGEN_LABEL = "road-board-loadgen"
+LOADGEN_PLAN = ENV.fetch("VPS_LOADGEN_PLAN", "vhp-4c-8gb-amd")
+K6_VERSION = "v2.3.0"
+LOADGEN_NOTE = "board from the load generator"
 
 def vultr(*args)
   out, err, status = Open3.capture3("vultr-cli", *args, "-o", "json")
@@ -47,12 +57,16 @@ end
 def firewall_group
   groups = vultr("firewall", "group", "list").fetch("firewall_groups", [])
   found = groups.find { |g| g["description"] == LABEL }
-  return found["id"] if found
-  id = vultr("firewall", "group", "create", "--description", LABEL).dig("firewall_group", "id")
-  ip = public_ip
+  id = found ? found["id"] : vultr("firewall", "group", "create", "--description", LABEL).dig("firewall_group", "id")
+  # The group listing's rule_count can read 0 while rules exist, so check the rules.
+  existing = vultr("firewall", "rule", "list", id).fetch("firewall_rules", []).map { |r| r["notes"] }
+  ip = nil
   [["22", "ssh"], [PORT, "board"]].each do |port, note|
-    vultr("firewall", "rule", "create", "--id", id, "--ip-type", "v4", "--protocol", "tcp",
-          "--subnet", ip, "--size", "32", "--port", port, "--notes", "#{note} from the load machine")
+    notes = "#{note} from the load machine"
+    next if existing.include?(notes)
+    ip ||= public_ip
+    vultr("firewall", "rule", "create", id, "--ip-type", "v4", "--protocol", "tcp",
+          "--subnet", ip, "--size", "32", "--port", port, "--notes", notes)
   end
   id
 end
@@ -140,9 +154,86 @@ def down
   File.delete(ENV_PATH) if File.exist?(ENV_PATH)
 end
 
+def ssh_root(ip, script)
+  reader, writer = IO.pipe
+  pid = Process.spawn("ssh", "-o", "BatchMode=yes", "root@#{ip}", "bash -s", in: reader)
+  reader.close
+  writer.write("set -euo pipefail\n" + script)
+  writer.close
+  Process.wait(pid)
+  $?.success?
+end
+
+def set_env_line(key, value)
+  lines = File.readlines(ENV_PATH, chomp: true).reject { |l| l.start_with?("#{key}=") }
+  lines << "#{key}=#{value}" if value
+  File.write(ENV_PATH, lines.join("\n") + "\n")
+end
+
+def loadgen_up
+  target = poc_instance or abort "no #{LABEL} instance; run bin/board-vps up first"
+  abort "#{File.basename(ENV_PATH)} missing; run bin/board-vps up first" unless File.exist?(ENV_PATH)
+  inst = instances.find { |i| i["label"] == LOADGEN_LABEL }
+  unless inst
+    key = vultr("ssh-key", "list").fetch("ssh_keys").first or abort "no SSH key in the Vultr account"
+    created = vultr("instance", "create", "--region", REGION, "--plan", LOADGEN_PLAN, "--os", OS_ID,
+                    "--label", LOADGEN_LABEL, "--host", LOADGEN_LABEL, "--ssh-keys", key["id"],
+                    "--firewall-group", firewall_group, "--tags", "road-poc", "--ipv6=false")
+    puts "creating #{LOADGEN_LABEL} (#{LOADGEN_PLAN}, #{REGION})"
+    inst = wait_active(created.dig("instance", "id"))
+    wait_ssh(inst["main_ip"])
+  end
+  ip = inst["main_ip"]
+  ssh_root(ip, <<~SH) or abort "installing k6 on #{ip} failed"
+    if ! k6 version 2>/dev/null | grep -q #{K6_VERSION}; then
+      curl -fsSL https://github.com/grafana/k6/releases/download/#{K6_VERSION}/k6-#{K6_VERSION}-linux-amd64.tar.gz | tar -xz -C /tmp
+      install -m 0755 /tmp/k6-#{K6_VERSION}-linux-amd64/k6 /usr/local/bin/k6
+    fi
+    sysctl -q -w net.ipv4.ip_local_port_range="1024 65535" net.ipv4.tcp_tw_reuse=1
+    mkdir -p /opt/road-load
+    k6 version
+  SH
+  rules = vultr("firewall", "rule", "list", firewall_group).fetch("firewall_rules", [])
+  unless rules.any? { |r| r["notes"] == LOADGEN_NOTE && r["subnet"] == ip }
+    vultr("firewall", "rule", "create", firewall_group, "--ip-type", "v4", "--protocol", "tcp",
+          "--subnet", ip, "--size", "32", "--port", PORT, "--notes", LOADGEN_NOTE)
+  end
+  ssh_root(target["main_ip"], <<~SH) or abort "opening the board port for #{ip} failed"
+    test "$(hostname)" = "#{LABEL}"
+    if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
+      ufw allow from #{ip} to any port #{PORT} proto tcp
+    fi
+  SH
+  set_env_line("LOADGEN_HOST", ip)
+  puts "#{LOADGEN_LABEL} is up at #{ip}; bin/board-load --target staging now runs k6 there"
+end
+
+def loadgen_down
+  inst = instances.find { |i| i["label"] == LOADGEN_LABEL } or abort "no #{LOADGEN_LABEL} instance"
+  ip = inst["main_ip"]
+  vultr("instance", "delete", inst["id"])
+  puts "deleted #{LOADGEN_LABEL} (#{ip})"
+  group = vultr("firewall", "group", "list").fetch("firewall_groups", []).find { |g| g["description"] == LABEL }
+  if group
+    vultr("firewall", "rule", "list", group["id"]).fetch("firewall_rules", []).each do |r|
+      next unless r["notes"] == LOADGEN_NOTE
+      Open3.capture3("vultr-cli", "firewall", "rule", "delete", group["id"], r["id"].to_s)
+    end
+  end
+  if (target = poc_instance)
+    ssh_root(target["main_ip"], <<~SH)
+      test "$(hostname)" = "#{LABEL}"
+      ufw delete allow from #{ip} to any port #{PORT} proto tcp || true
+    SH
+  end
+  set_env_line("LOADGEN_HOST", nil) if File.exist?(ENV_PATH)
+end
+
 def status
-  inst = poc_instance
-  puts inst ? "#{LABEL}: #{inst["status"]}/#{inst["power_status"]} #{inst["main_ip"]} #{inst["plan"]} #{inst["region"]}" : "#{LABEL}: none"
+  [LABEL, LOADGEN_LABEL].each do |label|
+    i = instances.find { |x| x["label"] == label }
+    puts i ? "#{label}: #{i["status"]}/#{i["power_status"]} #{i["main_ip"]} #{i["plan"]} #{i["region"]}" : "#{label}: none"
+  end
   vultr("snapshot", "list").fetch("snapshots", []).select { |s| s["description"].to_s.start_with?(LABEL) }.each do |s|
     puts "snapshot #{s["id"]} #{s["status"]} #{(s["size"].to_i / 1e9).round(1)} GB #{s["description"]}"
   end
@@ -153,7 +244,9 @@ when "up" then up(ARGV[1] == "--snapshot" ? ARGV.fetch(2) : nil)
 when "snapshot" then snapshot
 when "down" then down
 when "status" then status
+when "loadgen-up" then loadgen_up
+when "loadgen-down" then loadgen_down
 else
-  warn "usage: bin/board-vps up [--snapshot ID] | status | snapshot | down"
+  warn "usage: bin/board-vps up [--snapshot ID] | status | snapshot | down | loadgen-up | loadgen-down"
   exit 2
 end
