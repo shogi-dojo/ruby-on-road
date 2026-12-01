@@ -50,7 +50,7 @@ class ProbeApp < Road
   # 4+ parameters (no 3-param cap)
   get "/org/:org/team/:team/repo/:repo/pr/:pr/file/:file" do |req, res|
     p = req.params
-    res.text "5p:#{p[0]}/#{p[1]}/#{p[2]}/#{p[3]}/#{p[4]} named=#{req.param("org")}:#{req.param("file")}"
+    res.text "5p:#{p["org"]}/#{p["team"]}/#{p["repo"]}/#{p["pr"]}/#{p["file"]} named=#{req.param("org")}:#{req.param("file")}"
   end
 
   # Trailing slash distinction
