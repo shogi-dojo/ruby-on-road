@@ -77,6 +77,28 @@ Staging safety:
 - **Target check.** `bin/board-load` refuses targets other than loopback and the staging name.
 - **Coordination.** Each staging run is agreed beforehand: the time window, and how k6 reaches the app (an nginx vhost behind Cloudflare, or a temporary port). `bin/board-undeploy` removes the unit afterwards.
 
+## How to run
+
+Locally:
+
+    $SPINEL_ROOT/bin/spinel --strict-require -I examples/board/spinel examples/board/bin/server.rb -o build/board/server
+    BOARD_DB=build/board/local.sqlite3 PORT=8080 build/board/server &
+    bin/board-load --label native                                          # users scenario
+    bin/board-load --scenario raw --endpoint /api/posts/:id --levels 10000,20000,40000 --label native
+
+The CRuby run uses the same source on Iodine. Iodine changes the working directory, so pass `BOARD_DB` as an absolute path:
+
+    BOARD_DB=$PWD/build/board/local.sqlite3 RUBYOPT=--yjit bundle exec iodine -w 1 -t 1 -b 127.0.0.1 -p 8080 examples/board/config.ru
+
+On staging, first write `.env.board-staging` (gitignored; the fields are described in `tools/staging.rb`), then:
+
+    bin/board-deploy --dry-run           # print every command, change nothing
+    bin/board-deploy                     # guard, build Spinel + board on the host, start road-board.service
+    bin/board-load --target staging --label native
+    bin/board-undeploy                   # stop and remove the unit (--purge also deletes /opt/road)
+
+`bin/board-deploy` stops with a list of missing packages instead of installing them. `--install-deps` runs `apt-get install` on the host, which counts as a system change on a shared box: agree on it first. The unit binds `127.0.0.1:18080` by default. Before load runs, decide how k6 reaches it: an nginx vhost on the edge, or `--bind 0.0.0.0` behind a temporary firewall rule. Set `BOARD_URL` to match.
+
 ## What to record
 
 For each run, keep `build/board/<target>-<runtime>-<date>/`, containing:

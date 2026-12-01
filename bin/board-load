@@ -17,6 +17,7 @@ require "optparse"
 require "time"
 require "uri"
 require "fileutils"
+require_relative "../tools/staging"
 
 ROOT = File.expand_path("..", __dir__)
 SCRIPT = File.join(ROOT, "examples/board/load/board.js")
@@ -60,15 +61,6 @@ def parse_options
 rescue OptionParser::ParseError => e
   warn e.message
   exit 2
-end
-
-def read_env_file(path)
-  abort "#{path} not found; see docs/server-poc.md" unless File.exist?(path)
-  File.readlines(path, chomp: true).each_with_object({}) do |line, env|
-    next if line.strip.empty? || line.start_with?("#")
-    key, value = line.split("=", 2)
-    env[key.strip] = value.to_s.strip.delete_prefix("'").delete_suffix("'").delete_prefix('"').delete_suffix('"')
-  end
 end
 
 def percentile(values, pct)
@@ -150,10 +142,9 @@ opts = parse_options
 env = {}
 ssh = nil
 if opts[:target] == "staging"
-  env = read_env_file(File.join(ROOT, ".env.board-staging"))
-  %w[SSH_HOST BOARD_URL REFUSE_HOST].each { |k| abort ".env.board-staging needs #{k}" if env[k].to_s.empty? }
-  abort "SSH_HOST is the refused (production) host" if env["SSH_HOST"] == env["REFUSE_HOST"]
-  ssh = ["ssh", "-o", "BatchMode=yes", "-p", env.fetch("SSH_PORT", "22"), "#{env.fetch("SSH_USER", "root")}@#{env["SSH_HOST"]}"]
+  env = Staging.read_env
+  Staging.check_target!(env, "BOARD_URL")
+  ssh = Staging.ssh(env)
 end
 url = opts[:url] || env["BOARD_URL"] || "http://127.0.0.1:8080"
 host = URI(url).host
