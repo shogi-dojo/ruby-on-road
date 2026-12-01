@@ -173,7 +173,7 @@ k6_env["ENDPOINT"] = opts[:endpoint] if opts[:endpoint]
 k6_env["MAX_VUS"] = opts[:max_vus] if opts[:max_vus]
 # With LOADGEN_HOST (bin/board-vps loadgen-up), k6 runs on that machine next to the target,
 # so the result measures the server rather than this machine's connection.
-loadgen = env["LOADGEN_HOST"].to_s.empty? ? nil : ["ssh", "-o", "BatchMode=yes", "root@#{env["LOADGEN_HOST"]}"]
+loadgen = env["LOADGEN_HOST"].to_s.empty? ? nil : ["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "root@#{env["LOADGEN_HOST"]}"]
 local_summary = k6_env["SUMMARY"]
 if loadgen
   k6_env["SUMMARY"] = "/opt/road-load/summary.json"

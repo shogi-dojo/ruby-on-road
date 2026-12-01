@@ -33,7 +33,7 @@ module Staging
   end
 
   def ssh(env)
-    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-p", env.fetch("SSH_PORT", "22"),
+    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-p", env.fetch("SSH_PORT", "22"),
      "#{env.fetch("SSH_USER", "root")}@#{env["SSH_HOST"]}"]
   end
 
