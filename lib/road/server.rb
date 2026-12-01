@@ -1,8 +1,9 @@
 # Road::Server: a plain-Ruby HTTP/1.1 keep-alive server for CRuby and Spinel native.
 #
-# One IO.select event loop per process, never a Thread, so Spinel links its
-# single-threaded runtime (no scheduler, no thread-local lookups). Scale with
-# WORKERS forked processes sharing the listener.
+# One event loop per process, never a Thread, so Spinel links its single-threaded
+# runtime (no scheduler, no thread-local lookups). Native builds poll with epoll or
+# kqueue (lib/road/poller.rb), CRuby with IO.select. Scale with WORKERS forked
+# processes sharing the listener.
 #
 #   require "road/server"   # via require_relative in the app's bin/server.rb
 #   Road::Server.new(App.handler, "127.0.0.1", 4592, 1).run
@@ -16,6 +17,7 @@
 # MAX_BODY bytes gets 413, and a connection idle for IDLE_TIMEOUT seconds
 # (ENV, default 10) is closed. SIGTERM exits 0 after stopping the workers.
 require "socket"
+require_relative "poller"
 
 class Road
   class Server
@@ -116,24 +118,30 @@ class Road
       end
     end
 
-    # Mummy-style loop: one thread watches every socket with IO.select and reads
-    # only the ready ones, so an idle keep-alive socket costs no read attempt.
+    # Mummy-style loop: one poller watches every socket and the loop reads only the
+    # ready ones, so an idle keep-alive socket costs no read attempt. Native builds
+    # poll with epoll/kqueue (Road::EventPoller), CRuby with IO.select.
     # Wakes at least once a second to close connections idle past @idle_timeout.
     def event_loop(server)
-      ios = [server]
+      if RUBY_ENGINE == "spinel"
+        poller = Road::EventPoller.new
+      else
+        poller = Road::SelectPoller.new
+      end
+      poller.add(server)
+      conns = {}
       bufs = {}
       seen = {}
       tick = @idle_timeout < 1.0 ? @idle_timeout : 1.0
       next_sweep = Process.clock_gettime(Process::CLOCK_MONOTONIC) + tick
       while true
-        ready = IO.select(ios, nil, nil, tick)
+        ready = poller.wait(tick)
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         if now >= next_sweep
-          sweep_idle(ios, bufs, seen, now)
+          sweep_idle(poller, conns, bufs, seen, now)
           next_sweep = now + tick
         end
-        next if ready.nil?
-        ready[0].each do |io|
+        ready.each do |io|
           if io == server
             # Drain the accept queue: one accept per wake lets a connection burst
             # overflow the listen backlog, and clients then see connect timeouts.
@@ -141,22 +149,25 @@ class Road
             while accepted < ACCEPT_BATCH
               sock = server.accept_nonblock(exception: false)
               break if sock == :wait_readable
-              ios << sock
-              bufs[sock.fileno] = +""
-              seen[sock.fileno] = now
+              fd = sock.fileno
+              poller.add(sock)
+              conns[fd] = sock
+              bufs[fd] = +""
+              seen[fd] = now
               accepted += 1
             end
             next
           end
           fd = io.fileno
           seen[fd] = now
-          # select said readable, so readpartial returns at once; read_nonblock would
-          # also pay an fcntl per call to set O_NONBLOCK.
+          # The poller said readable, so readpartial returns at once; read_nonblock
+          # would also pay an fcntl per call to set O_NONBLOCK.
           chunk = io.readpartial(16384) rescue nil
           rest = nil
           out = +""
           if chunk
-            rest = drain(bufs[fd] + chunk, out)
+            pending = bufs[fd]
+            rest = drain(pending.empty? ? chunk : pending + chunk, out)
             begin
               io.write(out) unless out.empty?
             rescue SystemCallError, IOError
@@ -164,10 +175,7 @@ class Road
             end
           end
           if rest.nil?
-            ios.delete(io)
-            bufs.delete(fd)
-            seen.delete(fd)
-            io.close rescue nil
+            close_conn(poller, conns, bufs, seen, io)
           else
             bufs[fd] = rest
           end
@@ -175,20 +183,22 @@ class Road
       end
     end
 
-    # Closes every client socket (ios[1..]) idle for at least @idle_timeout seconds.
-    def sweep_idle(ios, bufs, seen, now)
-      i = ios.length - 1
-      while i >= 1
-        io = ios[i]
-        fd = io.fileno
-        last = seen[fd]
-        if last && now - last >= @idle_timeout
-          ios.delete_at(i)
-          bufs.delete(fd)
-          seen.delete(fd)
-          io.close rescue nil
-        end
-        i -= 1
+    def close_conn(poller, conns, bufs, seen, io)
+      fd = io.fileno
+      poller.delete(io)
+      conns.delete(fd)
+      bufs.delete(fd)
+      seen.delete(fd)
+      io.close rescue nil
+    end
+
+    # Closes every client connection idle for at least @idle_timeout seconds.
+    def sweep_idle(poller, conns, bufs, seen, now)
+      idle = []
+      seen.each { |fd, last| idle << fd if now - last >= @idle_timeout }
+      idle.each do |fd|
+        io = conns[fd]
+        close_conn(poller, conns, bufs, seen, io) if io
       end
     end
 
