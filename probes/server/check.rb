@@ -1,0 +1,85 @@
+# Transport checks for Road::Server, run against the CRuby app or its native build.
+# Prints one line per check; the two runtimes must print the same lines.
+#
+#   ruby probes/server/check.rb ruby probes/server/app.rb
+#   ruby probes/server/check.rb build/server-app
+require "socket"
+
+PORT = 4600 + rand(300)
+ENV_VARS = {"PORT" => PORT.to_s, "IDLE_TIMEOUT" => "1"}.freeze
+
+def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+def start(command, workers)
+  pid = Process.spawn(ENV_VARS.merge("WORKERS" => workers.to_s), *command, out: File::NULL, err: File::NULL)
+  deadline = now + 10
+  begin
+    TCPSocket.new("127.0.0.1", PORT).close
+  rescue Errno::ECONNREFUSED
+    abort "server did not start" if now > deadline
+    sleep 0.05
+    retry
+  end
+  pid
+end
+
+# Sends data and returns everything read until EOF or timeout, plus seconds waited.
+def exchange(data, timeout: 3, chunks: 1)
+  sock = TCPSocket.new("127.0.0.1", PORT)
+  t0 = now
+  slice = (data.bytesize + chunks - 1) / [chunks, 1].max
+  data.bytes.each_slice([slice, 1].max) { |part| sock.write(part.pack("C*")) rescue break } unless data.empty?
+  out = +""
+  while (ready = IO.select([sock], nil, nil, timeout - (now - t0))) && ready
+    chunk = sock.readpartial(65536) rescue break
+    out << chunk
+  end
+  [out, now - t0]
+ensure
+  sock&.close
+end
+
+def status_lines(out) = out.scan(%r{HTTP/1\.1 \d{3}[^\r]*}).join(", ")
+
+def check(label, value) = puts("#{label}: #{value}")
+
+def run_checks(command)
+  pid = start(command, 1)
+  get = "GET /hello/Ada HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+  out, = exchange(get)
+  check "get", "#{status_lines(out)} | #{out.split("\r\n\r\n", 2)[1]}"
+  out, = exchange("GET /hello/A HTTP/1.1\r\nHost: x\r\n\r\n" + get)
+  check "pipelined", status_lines(out)
+  out, = exchange("GET /hello/A HTTP/1.1\r\nX-Pad: #{"a" * 9000}\r\n\r\n", chunks: 4)
+  check "head over 8 KiB", status_lines(out)
+  out, = exchange("GET /hello/A HTTP/1.1\r\nX-Pad: #{"a" * 9000}", chunks: 4)
+  check "unterminated head over 8 KiB", status_lines(out)
+  out, = exchange("POST /echo HTTP/1.1\r\nContent-Length: 65537\r\n\r\n")
+  check "body over 64 KiB", status_lines(out)
+  out, = exchange("POST /echo HTTP/1.1\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n" + "b" * 65536, chunks: 8)
+  check "body at 64 KiB", "#{status_lines(out)} | #{out.split("\r\n\r\n", 2)[1]}"
+  out, waited = exchange("", timeout: 4)
+  check "idle socket", "closed=#{waited < 3.5} within_2.5s=#{waited <= 2.5} bytes=#{out.bytesize}"
+  out, waited = exchange("GET /hello/A HTTP/1.1\r\nHost:", timeout: 4)
+  check "half-sent head", "closed=#{waited < 3.5} bytes=#{out.bytesize}"
+  stop(pid, "sigterm")
+  stop(start(command, 2), "sigterm with 2 workers")
+end
+
+def stop(pid, label)
+  Process.kill("TERM", pid)
+  deadline = now + 3
+  status = nil
+  until status || now > deadline
+    status = Process.wait2(pid, Process::WNOHANG)&.last
+    sleep 0.02 unless status
+  end
+  if status.nil?
+    Process.kill("KILL", pid)
+    Process.wait(pid)
+  end
+  check label, status ? "exit=#{status.exitstatus.inspect} signaled=#{status.signaled?}" : "still running after 3 s"
+end
+
+abort "usage: check.rb COMMAND..." if ARGV.empty?
+run_checks(ARGV)

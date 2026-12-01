@@ -11,11 +11,19 @@
 #   respond(method, target, head, body, out)  # append the HTTP response to out
 #   needs_head                                # true to receive the raw header block
 # Road apps pass App.handler, their router.
+#
+# Limits for a public box: a head over MAX_HEAD bytes gets 431, a body over
+# MAX_BODY bytes gets 413, and a connection idle for IDLE_TIMEOUT seconds
+# (ENV, default 10) is closed. SIGTERM exits 0 after stopping the workers.
 require "socket"
 
 class Road
   class Server
     BAD_REQUEST = "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    HEAD_TOO_LARGE = "HTTP/1.1 431 Request Header Fields Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    BODY_TOO_LARGE = "HTTP/1.1 413 Content Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    MAX_HEAD = 8192
+    MAX_BODY = 65536
 
     # Parses Content-Length from the head (bytes before head_end), returning 0 when absent.
     # Checks the "ontent-" / "ONTENT-" tails first so GET heads allocate nothing.
@@ -52,14 +60,15 @@ class Road
     # Builds a server from BIND, PORT and WORKERS in ENV.
     def self.from_env(handler)
       new(handler, ENV.fetch("BIND", "127.0.0.1"), ENV.fetch("PORT", "4592").to_i,
-          ENV.fetch("WORKERS", "1").to_i)
+          ENV.fetch("WORKERS", "1").to_i, ENV.fetch("IDLE_TIMEOUT", "10").to_f)
     end
 
-    def initialize(handler, host, port, workers)
+    def initialize(handler, host, port, workers, idle_timeout = 10.0)
       @handler = handler
       @host = host
       @port = port
       @workers = workers
+      @idle_timeout = idle_timeout
     end
 
     # Consumes every complete request (head + Content-Length body) in buf, appending
@@ -67,10 +76,22 @@ class Road
     def drain(buf, out)
       while true
         head_end = buf.index("\r\n\r\n")
-        return buf if head_end.nil?
+        if head_end.nil?
+          return buf if buf.bytesize <= MAX_HEAD
+          out << HEAD_TOO_LARGE
+          return nil
+        end
+        if head_end > MAX_HEAD
+          out << HEAD_TOO_LARGE
+          return nil
+        end
         cl = Server.content_length(buf, head_end)
         if cl < 0
           out << BAD_REQUEST
+          return nil
+        end
+        if cl > MAX_BODY
+          out << BODY_TOO_LARGE
           return nil
         end
         body_start = head_end + 4
@@ -95,11 +116,20 @@ class Road
 
     # Mummy-style loop: one thread watches every socket with IO.select and reads
     # only the ready ones, so an idle keep-alive socket costs no read attempt.
+    # Wakes at least once a second to close connections idle past @idle_timeout.
     def event_loop(server)
       ios = [server]
       bufs = {}
+      seen = {}
+      tick = @idle_timeout < 1.0 ? @idle_timeout : 1.0
+      next_sweep = Process.clock_gettime(Process::CLOCK_MONOTONIC) + tick
       while true
-        ready = IO.select(ios)
+        ready = IO.select(ios, nil, nil, tick)
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        if now >= next_sweep
+          sweep_idle(ios, bufs, seen, now)
+          next_sweep = now + tick
+        end
         next if ready.nil?
         ready[0].each do |io|
           if io == server
@@ -107,9 +137,11 @@ class Road
             next if sock == :wait_readable
             ios << sock
             bufs[sock.fileno] = +""
+            seen[sock.fileno] = now
             next
           end
           fd = io.fileno
+          seen[fd] = now
           # select said readable, so readpartial returns at once; read_nonblock would
           # also pay an fcntl per call to set O_NONBLOCK.
           chunk = io.readpartial(16384) rescue nil
@@ -126,6 +158,7 @@ class Road
           if rest.nil?
             ios.delete(io)
             bufs.delete(fd)
+            seen.delete(fd)
             io.close rescue nil
           else
             bufs[fd] = rest
@@ -134,19 +167,47 @@ class Road
       end
     end
 
+    # Closes every client socket (ios[1..]) idle for at least @idle_timeout seconds.
+    def sweep_idle(ios, bufs, seen, now)
+      i = ios.length - 1
+      while i >= 1
+        io = ios[i]
+        fd = io.fileno
+        last = seen[fd]
+        if last && now - last >= @idle_timeout
+          ios.delete_at(i)
+          bufs.delete(fd)
+          seen.delete(fd)
+          io.close rescue nil
+        end
+        i -= 1
+      end
+    end
+
     # Listens and runs the event loop in @workers forked processes sharing the listener.
     # A block with yield inside fork is refused by Spinel, so fork calls a method.
+    # SIGTERM (systemd stop) exits 0; the parent first passes it on to its workers.
     def run
       server = TCPServer.new(@host, @port)
       $stdout.puts "listening on #{@host}:#{@port} workers=#{@workers} engine=#{RUBY_ENGINE}"
       $stdout.flush
       if @workers > 1
         pids = []
-        @workers.times { pids << fork { event_loop(server) } }
+        @workers.times { pids << fork { worker(server) } }
+        Signal.trap("TERM") do
+          pids.each { |pid| Process.kill("TERM", pid) rescue nil }
+          pids.each { |pid| Process.wait(pid) rescue nil }
+          exit 0
+        end
         pids.each { |pid| Process.wait(pid) }
       else
-        event_loop(server)
+        worker(server)
       end
+    end
+
+    def worker(server)
+      Signal.trap("TERM") { exit 0 }
+      event_loop(server)
     end
   end
 end
