@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "stringio"
-require_relative "lib/road"
+require_relative "../../lib/road"
 
 class ProbeApp < Road
   get "/" do |_req, res|

@@ -18,7 +18,7 @@ n = (ARGV[0] || "100").to_i
 raise ArgumentError, "N must be >= 6" if n < 6
 out_path = ARGV[1]
 
-road_lib = Pathname.new(File.expand_path("lib/road", __dir__))
+road_lib = Pathname.new(File.expand_path("../../lib/road", __dir__))
 base_dir = Pathname.new(out_path ? File.expand_path(File.dirname(out_path)) : Dir.pwd)
 rel_road = road_lib.relative_path_from(base_dir).to_s
 

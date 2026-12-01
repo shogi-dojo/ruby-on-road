@@ -6,7 +6,7 @@ require "cuba"
 require_relative "../frameworks/static_roda/lib/static_roda"
 require_relative "../frameworks/static_roda/lib/static_roda/plugins/default_headers"
 require_relative "../frameworks/static_roda/lib/static_roda/plugins/class_level_routing"
-require_relative "../road/lib/road"
+require_relative "../../lib/road"
 
 RACK_APP = lambda do |env|
   path = env["PATH_INFO"]

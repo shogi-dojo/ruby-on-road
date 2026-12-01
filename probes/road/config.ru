@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "lib/road"
+require_relative "../../lib/road"
 
 class RoadHelloApp < Road
   get "/hello/:name" do |_req, res, name|

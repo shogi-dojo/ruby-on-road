@@ -441,6 +441,18 @@ class Road
       res.write_to(out)
     end
 
+    # Road::Server handler interface: one parsed request line, response appended to out.
+    def respond(method, target, head, body, out)
+      q = target.index("?")
+      return serve(method, target, "", head, body, out) if q.nil?
+      serve(method, target[0, q], target[q + 1, target.length - q - 1], head, body, out)
+    end
+
+    # Road reads request headers from head, so the server slices it for every request.
+    def needs_head
+      true
+    end
+
     def call(env)
       method = env["REQUEST_METHOD"] || "GET"
       path = env["PATH_INFO"] || "/"
@@ -568,5 +580,7 @@ class Road
     def options(pattern, &block); _router.add("OPTIONS", pattern, block); end
     def serve(method, path, query, head, body, out); _router.serve(method, path, query, head, body, out); end
     def call(env); _router.call(env); end
+    # The object Road::Server dispatches to (see lib/road/server.rb).
+    def handler; _router; end
   end
 end
