@@ -22,27 +22,33 @@ class Road
     -1
   end
 
+  # Decodes "+" and "%XX" (form and query encoding). Copies untouched byte runs whole
+  # and returns a UTF-8 string, so percent-encoded multibyte characters survive.
   def self.unescape(str)
     return str if !str.include?("%") && !str.include?("+")
-    out = +""
+    out = "".b
     i = 0
+    run = 0
     len = str.bytesize
     while i < len
       b = str.getbyte(i)
       if b == 43
-        out << " "; i += 1
+        out << str.byteslice(run, i - run) if i > run
+        out << " "; i += 1; run = i
       elsif b == 37 && i + 2 < len
         h1 = hex_val(str.getbyte(i + 1)); h2 = hex_val(str.getbyte(i + 2))
         if h1 >= 0 && h2 >= 0
-          out << ((h1 << 4) | h2).chr; i += 3
+          out << str.byteslice(run, i - run) if i > run
+          out << ((h1 << 4) | h2).chr; i += 3; run = i
         else
-          out << "%"; i += 1
+          i += 1
         end
       else
-        out << b.chr; i += 1
+        i += 1
       end
     end
-    out
+    out << str.byteslice(run, len - run) if len > run
+    out.force_encoding("UTF-8")
   end
 
   def self.seg_match?(path, pos, len, key)

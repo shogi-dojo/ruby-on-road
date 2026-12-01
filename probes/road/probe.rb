@@ -130,3 +130,6 @@ show_serve("tree GET /files/latest (static over splat)", "GET", "/files/latest")
 show_serve("tree GET /files/a/b/c.txt (splat)", "GET", "/files/a/b/c.txt")
 show_serve("tree GET /files/ (empty splat)", "GET", "/files/")
 show_rack("rack 5 params", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/org/g/team/t/repo/r/pr/9/file/a.rb", "QUERY_STRING" => ""})
+
+# Percent-encoded UTF-8 decodes to valid UTF-8 that joins with UTF-8 literals.
+show_serve("query GET /greet UTF-8", "GET", "/greet", "greeting=%C3%9Cber&name=caf%C3%A9+%E2%9C%93")
