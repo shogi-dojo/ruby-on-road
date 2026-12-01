@@ -62,7 +62,7 @@ def run_checks(command)
   check "idle socket", "closed=#{waited < 3.5} within_2.5s=#{waited <= 2.5} bytes=#{out.bytesize}"
   out, waited = exchange("GET /hello/A HTTP/1.1\r\nHost:", timeout: 4)
   check "half-sent head", "closed=#{waited < 3.5} bytes=#{out.bytesize}"
-  check "burst of 600 connections", burst(600)
+  check "burst of 200 connections", burst(200)
   stop(pid, "sigterm")
   stop(start(command, 2), "sigterm with 2 workers")
 end

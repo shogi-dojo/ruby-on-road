@@ -45,7 +45,7 @@ def run(args, log, timeout, env = {})
     Process.wait(pid)
     result = "timeout"
   end
-  lines = File.read(log, mode: "rb").scrub.strip.lines.map(&:chomp)
+  lines = File.read(log, mode: "rb").force_encoding(Encoding::UTF_8).scrub.strip.lines.map(&:chomp)
   diagnostic = lines.find do |s|
     !s.include?("warning:") && DIAGNOSTIC_WORDS.any? { |k| s.downcase.include?(k) }
   end
@@ -54,9 +54,9 @@ def run(args, log, timeout, env = {})
    "diagnostic" => diagnostic || lines.last || "", "log" => log.relative_path_from(ROOT).to_s}
 end
 
-def verify(args, name, expected, env = {})
+def verify(args, name, expected, env = {}, timeout = 15)
   log = OUT / "#{name}.log"
-  result = run(args, log, 15, env)
+  result = run(args, log, timeout, env)
   if result["status"] == "pass" && File.read(log).strip != expected
     result.update("status" => "failure", "diagnostic" => "output differs from #{expected.inspect}")
   end
@@ -126,6 +126,34 @@ def hello(matrix, includes)
     [RbConfig.ruby, "probes/http_host.rb", "examples/hello/config.ru"], "hello.config.ru", "ok")
 end
 
+# Road parity: each probe runs on CRuby, compiles natively, and the native output must
+# equal the CRuby output byte for byte. ruby_args and native_args build the commands;
+# native_args receives the compiled binary.
+ROAD_PARITY = [
+  ["road", "probes/road/probe.rb", [], ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }],
+  ["server", "probes/server/app.rb", [],
+   ->(src) { [RbConfig.ruby, "probes/server/check.rb", RbConfig.ruby, src] },
+   ->(bin) { [RbConfig.ruby, "probes/server/check.rb", bin] }],
+  ["sqlite_app", "probes/sqlite_app.rb", [],
+   ->(src) { ["bundle", "exec", "ruby", src, "build/sqlite_app-ruby.db"] }, ->(bin) { [bin, "build/sqlite_app-native.db"] }],
+  ["board", "examples/board/probe.rb", ["-I", "examples/board/spinel"],
+   ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }]
+].freeze
+
+def road_parity(matrix)
+  (OUT / "board").mkpath
+  ROAD_PARITY.each do |name, path, flags, ruby_args, native_args|
+    source = ROOT / path
+    ruby_log = OUT / "ruby-#{name}.log"
+    matrix["ruby/#{name}"] = run(ruby_args.call(source), ruby_log, 60)
+    binary, build = compile_probe(source, "road-#{name}", flags)
+    matrix["native/#{name}"] = {"build" => build, "status" => build["status"]}
+    next if build["status"] != "pass" || matrix["ruby/#{name}"]["status"] != "pass"
+    result = verify(native_args.call(binary), "native-#{name}", File.read(ruby_log).strip, {}, 60)
+    matrix["native/#{name}"].update("run" => result, "status" => result["status"])
+  end
+end
+
 def main
   abort "Set SPINEL_ROOT to a checkout at #{REV}" if capture("git", "-C", SPIN, "rev-parse", "HEAD") != REV
   compiler_version = capture(SPIN / "bin/spinel", "--version")
@@ -152,6 +180,7 @@ def main
     matrix["ruby/#{name}"] = verify([RbConfig.ruby, "probes/http_host.rb", "probes/app/#{name}"], name, "ok")
   end
   hello(matrix, includes)
+  road_parity(matrix)
   source = SPIN / "examples/webrick/server.rb"
   binary, build = compile_probe(source, "webrick", ["-I", "#{specs["webrick"][1]}/lib"], ["--defer-refusals"])
   control = {"status" => build["status"], "build" => build}
@@ -162,7 +191,7 @@ def main
   matrix["native/webrick"] = control
   benchmarks(matrix)
   puts JSON.pretty_generate(report)
-  required = %w[native/sqlite native/cpu native/startup]
+  required = %w[native/sqlite native/cpu native/startup] + ROAD_PARITY.map { |name, *| "native/#{name}" }
   failed = matrix.any? { |k, v| v["status"] != "pass" && (k.start_with?("ruby/") || required.include?(k)) }
   failed ? 1 : 0
 end
