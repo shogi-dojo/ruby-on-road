@@ -12,6 +12,7 @@ Road is a Ruby web framework that agents drive from the command line. It aims to
 | `lib/road.rb` | Road core: segment-tree router, typed `Request`/`Response`, form/HTML/JSON helpers, `Road.serve` for the native path and `Road.call(env)` for Rack on CRuby |
 | `lib/road/server.rb` | `Road::Server`: plain-Ruby HTTP/1.1 event loop that Spinel compiles with no refusals into its single-threaded runtime, scaled by forked workers. Enforces header and body limits and an idle timeout, and exits cleanly on SIGTERM |
 | `lib/road/transport.rb` | Socket transport for the server: epoll/kqueue and raw descriptors through FFI on native builds, `IO.select` and `TCPSocket` on CRuby |
+| `lib/road/version.rb`, `CHANGELOG.md` | `Road::VERSION` (semver) and the release notes |
 | `lib/road/sqlite.rb` | `Road::SQLite`: typed statements over libsqlite3 through FFI on native builds, the sqlite3 gem on CRuby |
 | `examples/board/` | The server PoC app ([docs/server-poc.md](docs/server-poc.md)): Road + SQLite, one source for CRuby and the native binary |
 | `bin/board-load`, `bin/board-deploy`, `bin/board-vps`, `bin/board-mummy` | Stepped k6 load with a verdict for each step, the guarded staging deploy, the temporary load-test VPS and the MummyNG comparison run |
@@ -48,6 +49,10 @@ The board PoC is the worked example:
     $SPINEL_ROOT/bin/spinel --strict-require examples/board/bin/server.rb -o build/board/server
     BOARD_DB=build/board/board.sqlite3 PORT=8080 build/board/server
     curl -i http://127.0.0.1:8080/api/posts/1
+
+## Versioning
+
+Road follows [Semantic Versioning](https://semver.org). `Road::VERSION` in [lib/road/version.rb](lib/road/version.rb) is the current version, and [CHANGELOG.md](CHANGELOG.md) records each release. To release, move the Unreleased entries under a new version heading, bump `Road::VERSION` to match, and tag the commit `vX.Y.Z`.
 
 ## Requirements
 

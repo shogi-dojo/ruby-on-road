@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "road/version"
+
 # Road: a small web framework that runs on CRuby and compiles natively with Spinel.
 #
 #   class App < Road

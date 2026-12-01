@@ -153,3 +153,4 @@ show_serve("form POST /form raw UTF-8", "POST", "/form", "", "", "title=café".b
 show_serve("form POST /form empty", "POST", "/form", "", "", "")
 show_serve("json GET /api/item/7", "GET", "/api/item/7")
 show_rack("rack POST /form", {"REQUEST_METHOD" => "POST", "PATH_INFO" => "/form", "QUERY_STRING" => "", "rack.input" => StringIO.new("title=a%3Cb&body=x+y")})
+puts "version: #{Road::VERSION} semver=#{Road::VERSION.match?(/\A\d+\.\d+\.\d+\z/)}"
