@@ -72,6 +72,28 @@ def percentile(values, pct)
   sorted[[(pct / 100.0 * sorted.length).ceil - 1, 0].max]
 end
 
+# Runs a remote command over SSH, retrying through network drops; returns stdout or nil.
+def remote(ssh, command, tries: 20, wait: 15)
+  tries.times do |i|
+    out = IO.popen([ssh[0], "-o", "ConnectTimeout=10", *ssh[1..], command], err: File::NULL, &:read)
+    return out if $?.success?
+    warn "ssh failed (attempt #{i + 1}/#{tries}); retrying in #{wait} s"
+    sleep wait
+  end
+  nil
+end
+
+# Starts the host sampler detached on the target, so a dropped connection from this
+# machine does not end it. Returns the remote file it writes and its pid.
+def start_detached_sampler(ssh, stamp)
+  file = "/tmp/road-host-#{stamp}.tsv"
+  script = [HOST_SAMPLER].pack("m0")
+  pid = remote(ssh, "echo #{script} | base64 -d > /tmp/road-sampler.sh || exit 1; " \
+                    "(nohup bash /tmp/road-sampler.sh > #{file} 2>/dev/null < /dev/null & echo $!)")
+  abort "starting the host sampler failed" if pid.nil?
+  [file, pid.strip]
+end
+
 def start_sampler(ssh, path)
   reader, writer = IO.pipe
   pid = Process.spawn(*ssh, "bash -s", in: reader, out: path, err: File::NULL)
@@ -177,17 +199,20 @@ loadgen = env["LOADGEN_HOST"].to_s.empty? ? nil : ["ssh", "-o", "BatchMode=yes",
 local_summary = k6_env["SUMMARY"]
 if loadgen
   k6_env["SUMMARY"] = "/opt/road-load/summary.json"
-  remote = ["k6", "run", "--quiet", *k6_env.flat_map { |k, v| ["-e", "#{k}=#{v}"] }, "/opt/road-load/board.js"]
+  k6_args = ["k6", "run", "--quiet", *k6_env.flat_map { |k, v| ["-e", "#{k}=#{v}"] }, "/opt/road-load/board.js"]
   # k6 outlives a dropped SSH session, so stop any earlier run before this one starts:
   # two runs at once would load the target together and spoil both results.
   clear = "pkill -x k6; for i in $(seq 30); do pgrep -x k6 >/dev/null || break; sleep 1; done; pkill -9 -x k6; true"
-  command = [*loadgen, "#{clear}; ulimit -n 1048576 && rm -f /opt/road-load/summary.json && #{Shellwords.join(remote)}"]
+  # k6 runs detached and this machine polls for it, so a dropped connection from here
+# (a home network blip) loses neither the run nor its summary.
+command = "#{clear}; ulimit -n 1048576 && rm -f /opt/road-load/summary.json /opt/road-load/k6.log && " \
+          "(nohup #{Shellwords.join(k6_args)} > /opt/road-load/k6.log 2>&1 < /dev/null &) && echo started"
 else
   command = ["k6", "run", "--quiet", *k6_env.flat_map { |k, v| ["-e", "#{k}=#{v}"] }, SCRIPT]
 end
 
 if opts[:dry_run]
-  puts command.join(" ")
+  puts loadgen ? "#{loadgen.join(" ")} '#{command}'" : command.join(" ")
   puts "#{ssh.join(" ")} bash -s  # host sampler" if ssh
   exit 0
 end
@@ -195,17 +220,34 @@ end
 FileUtils.mkdir_p(out_dir)
 File.write(File.join(out_dir, "run.json"), JSON.pretty_generate(opts.merge(url: url, command: command)))
 host_path = File.join(out_dir, "host.tsv")
-sampler = start_sampler(ssh, host_path) if ssh
 started = Time.now
 if loadgen
-  system("scp", "-q", SCRIPT, "root@#{env["LOADGEN_HOST"]}:/opt/road-load/board.js") or abort "copying board.js to the load generator failed"
+  board_js = [File.read(SCRIPT)].pack("m0")
+  remote(loadgen, "echo #{board_js} | base64 -d > /opt/road-load/board.js") or abort "copying board.js to the load generator failed"
+  host_file, host_pid = start_detached_sampler(ssh, stamp) if ssh
+  remote(loadgen, command) or abort "starting k6 on the load generator failed"
+  sleep 15
+  until (state = remote(loadgen, "pgrep -x k6 >/dev/null && echo running || echo done", tries: 120)) &&
+        state.strip == "done"
+    abort "lost the load generator for 30 minutes" if state.nil?
+    sleep 15
+  end
+  log = remote(loadgen, "grep -v 'Request Failed' /opt/road-load/k6.log | tail -5; " \
+                        "c=$(grep -c 'Request Failed' /opt/road-load/k6.log); [ $c -gt 0 ] && echo \"$c failed-request warnings\"; true")
+  puts log unless log.to_s.strip.empty?
+  summary_json = remote(loadgen, "cat /opt/road-load/summary.json")
+  File.write(local_summary, summary_json) if summary_json && !summary_json.empty?
+  k6_ok = File.exist?(local_summary)
+  if ssh
+    rows = remote(ssh, "kill #{host_pid}; cat #{host_file}; rm -f #{host_file}")
+    File.write(host_path, rows.to_s)
+  end
+else
+  sampler = start_sampler(ssh, host_path) if ssh
+  k6_ok = system(*command)
+  Process.kill("TERM", sampler) rescue nil if sampler
+  Process.wait(sampler) rescue nil if sampler
 end
-k6_ok = system(*command)
-if loadgen
-  system("scp", "-q", "root@#{env["LOADGEN_HOST"]}:/opt/road-load/summary.json", local_summary)
-end
-Process.kill("TERM", sampler) rescue nil if sampler
-Process.wait(sampler) rescue nil if sampler
 
 summary_path = local_summary
 abort "k6 wrote no summary (#{k6_ok.inspect}); see the output above" unless File.exist?(summary_path)
