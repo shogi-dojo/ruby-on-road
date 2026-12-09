@@ -10,6 +10,10 @@
 #   end
 #   db.last_insert_id; db.changes; st.close; db.close
 #
+# For rows of unknown shape: st.column_count, st.column_name(i) and st.column_type(i)
+# (INTEGER, FLOAT, TEXT, BLOB or NULL below), then st.int, st.float or st.text;
+# bind_float and bind_null bind the other value kinds.
+#
 # Reset a statement once you have read what you need (or step it until it returns
 # false). A statement left on a row holds a read snapshot: in WAL mode the log cannot
 # be checkpointed past it and keeps growing, and once another connection writes, a
@@ -24,6 +28,15 @@
 # A failing call raises Road::SQLiteError with SQLite's message.
 class Road
   class SQLiteError < StandardError
+  end
+
+  class SQLite
+    # Column types, as sqlite3_column_type numbers them.
+    INTEGER = 1
+    FLOAT = 2
+    TEXT = 3
+    BLOB = 4
+    NULL = 5
   end
 end
 
@@ -70,6 +83,15 @@ if RUBY_ENGINE == "spinel"
         sp_ffi_bin_len = sqlite3_column_bytes(s, i);
         return t ? (const char *)t : "";
       }
+      double road_st_float(long st, int i) { return sqlite3_column_double((sqlite3_stmt *)(intptr_t)st, i); }
+      int road_st_type(long st, int i) { return sqlite3_column_type((sqlite3_stmt *)(intptr_t)st, i); }
+      int road_st_count(long st) { return sqlite3_column_count((sqlite3_stmt *)(intptr_t)st); }
+      const char *road_st_name(long st, int i) {
+        const char *n = sqlite3_column_name((sqlite3_stmt *)(intptr_t)st, i);
+        return n ? n : "";
+      }
+      int road_st_bind_float(long st, int i, double v) { return sqlite3_bind_double((sqlite3_stmt *)(intptr_t)st, i, v); }
+      int road_st_bind_null(long st, int i) { return sqlite3_bind_null((sqlite3_stmt *)(intptr_t)st, i); }
       int road_st_finalize(long st) { return sqlite3_finalize((sqlite3_stmt *)(intptr_t)st); }
     C
     ffi_func :road_db_open, [:str], :long
@@ -85,6 +107,12 @@ if RUBY_ENGINE == "spinel"
     ffi_func :road_st_step, [:long], :int
     ffi_func :road_st_int, [:long, :int], :long
     ffi_func :road_st_text, [:long, :int], :binstr
+    ffi_func :road_st_float, [:long, :int], :double
+    ffi_func :road_st_type, [:long, :int], :int
+    ffi_func :road_st_count, [:long], :int
+    ffi_func :road_st_name, [:long, :int], :str
+    ffi_func :road_st_bind_float, [:long, :int, :double], :int
+    ffi_func :road_st_bind_null, [:long, :int], :int
     ffi_func :road_st_finalize, [:long], :int
   end
 
@@ -110,6 +138,21 @@ if RUBY_ENGINE == "spinel"
           RoadSQL.road_st_bind_text(@st, i, value, value.bytesize)
           self
         end
+
+        def bind_float(i, value)
+          RoadSQL.road_st_bind_float(@st, i, value)
+          self
+        end
+
+        def bind_null(i)
+          RoadSQL.road_st_bind_null(@st, i)
+          self
+        end
+
+        def column_count = RoadSQL.road_st_count(@st)
+        def column_name(i) = RoadSQL.road_st_name(@st, i)
+        def column_type(i) = RoadSQL.road_st_type(@st, i)
+        def float(i) = RoadSQL.road_st_float(@st, i)
 
         def step
           rc = RoadSQL.road_st_step(@st)
@@ -192,6 +235,33 @@ else
         def bind_text(i, value)
           @st.bind_param(i, value)
           self
+        end
+
+        def bind_float(i, value)
+          @st.bind_param(i, value)
+          self
+        end
+
+        def bind_null(i)
+          @st.bind_param(i, nil)
+          self
+        end
+
+        def column_count = @st.columns.size
+        def column_name(i) = @st.columns[i]
+
+        # The type of the value in the current row, as SQLite reports it.
+        def column_type(i)
+          case @row[i]
+          when Integer then INTEGER
+          when Float then FLOAT
+          when nil then NULL
+          else @row[i].encoding == Encoding::BINARY ? BLOB : TEXT
+          end
+        end
+
+        def float(i)
+          @row[i].to_f
         end
 
         def step

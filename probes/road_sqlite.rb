@@ -81,3 +81,31 @@ other.close
 [insert, select, count, dup].each(&:close)
 db.close
 puts "closed"
+
+# Rows of unknown shape: column names and types, floats and NULLs, bound and read back.
+db = Road::SQLite.new(path)
+db.exec("CREATE TABLE mixed (i INTEGER, f REAL, t TEXT, n TEXT)")
+put = db.prepare("INSERT INTO mixed VALUES (?, ?, ?, ?)")
+put.reset.bind_int(1, -7).bind_float(2, 2.5).bind_text(3, "ü").bind_null(4)
+put.step
+put.reset.bind_null(1).bind_float(2, -0.125).bind_null(3).bind_text(4, "x")
+put.step
+names = {Road::SQLite::INTEGER => "INTEGER", Road::SQLite::FLOAT => "FLOAT", Road::SQLite::TEXT => "TEXT",
+         Road::SQLite::BLOB => "BLOB", Road::SQLite::NULL => "NULL"}
+scan = db.prepare("SELECT i, f, t, n, i * 2 AS twice FROM mixed ORDER BY rowid")
+scan.reset
+while scan.step
+  cells = (0...scan.column_count).map do |c|
+    type = scan.column_type(c)
+    value = case type
+            when Road::SQLite::INTEGER then scan.int(c).to_s
+            when Road::SQLite::FLOAT then scan.float(c).to_s
+            when Road::SQLite::NULL then "nil"
+            else scan.text(c).inspect
+            end
+    "#{scan.column_name(c)}:#{names[type]}=#{value}"
+  end
+  puts "mixed #{cells.join(" ")}"
+end
+[put, scan].each(&:close)
+db.close
