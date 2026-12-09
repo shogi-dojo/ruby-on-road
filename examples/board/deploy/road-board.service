@@ -6,7 +6,8 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/var/lib/road-board
-ExecStart=/opt/road/bin/board-server
+ExecStartPre=/opt/road/bin/board-server migrate
+ExecStart=/opt/road/bin/board-server serve
 Environment=BIND=@BIND@
 Environment=PORT=@PORT@
 Environment=WORKERS=@WORKERS@

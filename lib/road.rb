@@ -40,6 +40,111 @@ class Road
     "wasm" => "application/wasm", "map" => "application/json", "webmanifest" => "application/manifest+json"
   }.freeze
 
+  # Big bodies move a chunk at a time and never sit whole in memory: a request body
+  # over SPOOL_AT bytes is spooled to an owner-only temporary file (the native server
+  # does it as the bytes arrive, Rack input when it is read), multipart files go to
+  # their own temporary files, and send_file streams from disk. Garbage is collected
+  # every COLLECT_EVERY bytes moved, because neither CRuby's GC nor Spinel's counts the
+  # chunk Strings soon enough to keep a big transfer near its live size (bin/membench).
+  CHUNK = 65536
+  SPOOL_AT = (ENV["SPOOL_AT"] || "1048576").to_i
+  COLLECT_EVERY = 8 * 1024 * 1024 # each byte is copied two or three times on its way
+  TEMP_SEQ = [0]
+
+  # Adds bytes to the count moved since the last collection; collects and answers 0
+  # past COLLECT_EVERY.
+  def self.collect_every(moved)
+    return moved if moved < COLLECT_EVERY
+    GC.start
+    0
+  end
+
+  # A fresh path for a temporary file: TMPDIR (or /tmp), this process and a counter.
+  def self.temp_path(tag)
+    TEMP_SEQ[0] += 1
+    dir = (ENV["TMPDIR"] || "/tmp").delete_suffix("/")
+    "#{dir}/road-#{Process.pid}-#{TEMP_SEQ[0]}-#{tag}"
+  end
+
+  # Creates path for writing, readable by this user only; fails if it exists.
+  def self.create_temp(path) = File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600)
+
+  # Writes every byte with syswrite. A buffered IO#write keeps CRuby's RSS climbing on
+  # a big file (about 150 MB over 256 MB written); syswrite stays flat.
+  def self.write_all(io, bytes)
+    off = 0
+    size = bytes.bytesize
+    while off < size
+      off += io.syswrite(off == 0 ? bytes : bytes.byteslice(off, size - off))
+    end
+    size
+  end
+
+  # Copies a file a chunk at a time.
+  def self.copy_file(from, to)
+    src = File.open(from, "rb")
+    dst = File.open(to, File::WRONLY | File::CREAT | File::TRUNC, 0o644)
+    moved = 0
+    while (chunk = src.read(CHUNK))
+      write_all(dst, chunk)
+      moved = collect_every(moved + chunk.bytesize)
+    end
+    dst.close
+    src.close
+    to
+  end
+
+  # A String or a file, read a chunk at a time. It collects garbage as it goes
+  # (collect_every), so a loop over a big file stays near one chunk in memory. With
+  # reuse, every file chunk is read into the same String: only for callers that copy
+  # or write each chunk out before reading the next.
+  class Chunks
+    def initialize(str, path, reuse = false)
+      @str = str
+      @pos = 0
+      @io = path ? File.open(path, "rb") : nil
+      @done = false
+      @moved = 0
+      @buffer = reuse ? String.new(capacity: CHUNK, encoding: Encoding::BINARY) : nil
+    end
+
+    def read
+      return nil if @done
+      io = @io
+      if io
+        buffer = @buffer
+        chunk = buffer ? io.read(CHUNK, buffer) : io.read(CHUNK)
+        if chunk
+          @moved = Road.collect_every(@moved + chunk.bytesize)
+          return chunk
+        end
+        io.close
+        @done = true
+        return nil
+      end
+      @done = true if @pos + CHUNK >= @str.bytesize
+      return nil if @pos >= @str.bytesize
+      chunk = @str.byteslice(@pos, CHUNK)
+      @pos += CHUNK
+      @moved = Road.collect_every(@moved + chunk.bytesize)
+      chunk
+    end
+  end
+
+  # A file response body for Rack: each yields it a chunk at a time, and to_path lets
+  # Rack::Sendfile or the server send it from disk.
+  class FileBody
+    def initialize(path) = @path = path
+    def to_path = @path
+
+    def each
+      source = Chunks.new("", @path)
+      while (chunk = source.read)
+        yield chunk
+      end
+    end
+  end
+
   # Decodes "+" and "%XX" (query and form encoding) into a UTF-8 String.
   def self.unescape(str)
     return str unless str.include?("%") || str.include?("+")
@@ -86,28 +191,91 @@ end
     true
   end
 
+  # Loopback, private (RFC 1918, fc00::/7) and link-local addresses: where proxies live.
+  def self.proxy_address?(addr)
+    a = addr.downcase
+    return true if a == "::1" || a == "localhost" || a == "unix" || a.start_with?("127.") || a.start_with?("10.")
+    return true if a.start_with?("192.168.") || a.start_with?("169.254.") || a.start_with?("fe80:")
+    return true if a.start_with?("fc") || a.start_with?("fd")
+    if a.start_with?("172.")
+      second = a[4, 3].to_i
+      return second >= 16 && second <= 31
+    end
+    false
+  end
+
   def self.h(value)
     str = value.to_s
     str.match?(HTML_SPECIAL) ? str.gsub(HTML_SPECIAL, HTML_ESCAPES) : str
+  end
+
+  # A file from a multipart/form-data body. A small body's files are held in memory;
+  # a spooled body's go to owner-only temporary files (path), removed after the
+  # response unless save_as moved them.
+  class Upload
+    attr_reader :name, :filename, :content_type, :path
+
+    def initialize(name, filename, content_type, data, path = nil)
+      @name = name
+      @filename = filename
+      @content_type = content_type
+      @data = data
+      @path = path
+    end
+
+    # The bytes. For a big file this reads it whole: prefer save_as, or path.
+    def data
+      held = @data
+      held || File.binread(@path.to_s)
+    end
+
+    def size
+      held = @data
+      held ? held.bytesize : File.size(@path.to_s)
+    end
+
+    # Puts the file at dest and returns dest: a temporary file is moved there (copied a
+    # chunk at a time across filesystems), held bytes are written. Mode 0644. (Not
+    # "save": Spinel types same-named methods together, and SessionStore#save takes a
+    # Context.)
+    def save_as(dest)
+      temp = @path
+      if temp
+        begin
+          File.rename(temp, dest)
+        rescue SystemCallError
+          Road.copy_file(temp, dest)
+          File.delete(temp)
+        end
+        @path = dest
+      else
+        File.binwrite(dest, @data.to_s)
+      end
+      File.chmod(0o644, dest)
+      dest
+    end
   end
 
   class Request
     attr_reader :method, :path, :query_string, :env
 
     def initialize
+      @temp_paths = []
       reset("GET", "/", "", "", "")
     end
 
-    # Requests are reused: the native server keeps one per process.
-    def reset(method, path, query_string, head, body, env = nil)
+    # Requests are reused: the native server keeps one per process. body_path is a
+    # body the server spooled to a file (body is then "").
+    def reset(method, path, query_string, head, body, env = nil, body_path = nil)
       @method = method
       @path = path
       @query_string = query_string
       @head = head
       @body = body
       @env = env
+      @body_path = body_path
       @param_names = @param_values = nil
-      @params = @path_params = @query = @form = @headers = @cookies = nil
+      @params = @path_params = @query = @form = @headers = @cookies = @uploads = nil
       self
     end
 
@@ -145,23 +313,99 @@ end
       @cookies ||= parse_cookies(header("cookie") || "")
     end
 
+    # A urlencoded or multipart form body.
     def form?
       type = header("content-type")
-      type ? type.downcase.start_with?("application/x-www-form-urlencoded") : false
+      return false unless type
+      type = type.downcase
+      type.start_with?("application/x-www-form-urlencoded") || type.start_with?("multipart/form-data")
     end
 
+    def multipart?
+      type = header("content-type")
+      type ? type.downcase.start_with?("multipart/form-data") : false
+    end
+
+    # The raw body. A spooled one is read whole from its file: for big bodies prefer
+    # body_path, or uploads, which stream.
     def body
-      @body = @env["rack.input"]&.read || "" if @body.nil?
+      if @body.nil?
+        spooled = body_path
+        @body = spooled ? File.binread(spooled) : (@env["rack.input"]&.read || "")
+      end
       @body
+    end
+
+    # The file holding a body over SPOOL_AT bytes, or nil. On Rack the input is spooled
+    # to an owner-only temporary file on first use, a chunk at a time.
+    def body_path
+      return @body_path if @body_path || @env.nil? || !@body.nil?
+      length = (@env["CONTENT_LENGTH"] || "0").to_i
+      input = @env["rack.input"]
+      return nil if length <= SPOOL_AT || input.nil?
+      path = Road.temp_path("body")
+      io = Road.create_temp(path)
+      @temp_paths << path
+      moved = 0
+      while (chunk = input.read(CHUNK))
+        Road.write_all(io, chunk)
+        moved = Road.collect_every(moved + chunk.bytesize)
+      end
+      io.close
+      @body_path = path
+    end
+
+    # Removes the temporary files this request made (spooled body, uploads not saved).
+    def cleanup
+      return if @temp_paths.empty?
+      @temp_paths.each { |path| File.delete(path) if File.exist?(path) }
+      @temp_paths.clear
     end
 
     def query
       @query ||= Road.parse_pairs(@query_string)
     end
 
-    # The application/x-www-form-urlencoded body as a Hash of Strings.
+    # The form fields as a Hash of Strings: the urlencoded body, or the text fields of a
+    # multipart body (its files are in uploads).
     def form
-      @form ||= Road.parse_pairs(body.dup.force_encoding(Encoding::UTF_8))
+      return @form if @form
+      return @form = Road.parse_pairs(body.dup.force_encoding(Encoding::UTF_8)) unless multipart?
+      parse_multipart
+      @form
+    end
+
+    # The files of a multipart/form-data body by field name, as Road::Upload. A file
+    # input left empty (no filename) is not there.
+    def uploads
+      return @uploads if @uploads
+      return @uploads = {} unless multipart?
+      parse_multipart
+      @uploads
+    end
+
+    # The Host header without its port, or the Rack SERVER_NAME; "" when neither is there.
+    def host
+      value = header("host") || (@env ? @env["SERVER_NAME"] : nil) || ""
+      return value[1, value.index("]") - 1] if value.start_with?("[") && value.include?("]")
+      colon = value.index(":")
+      colon ? value[0, colon] : value
+    end
+
+    # The client address as Rack's request.ip finds it: the rightmost X-Forwarded-For
+    # entry that is not a private or loopback (proxy) address, else the leftmost, else
+    # X-Real-IP, else the Rack REMOTE_ADDR. The native server does not see the socket's
+    # peer, so run it behind a proxy that sets these headers (nginx: proxy_add_x_forwarded_for).
+    def ip
+      forwarded = header("x-forwarded-for")
+      if forwarded
+        hops = forwarded.split(",").map(&:strip).reject(&:empty?)
+        hops.reverse_each { |hop| return hop unless Road.proxy_address?(hop) }
+        return hops.first unless hops.empty?
+      end
+      real = header("x-real-ip")
+      return real.strip if real && !real.strip.empty?
+      @env ? @env["REMOTE_ADDR"] : nil
     end
 
     def header(name)
@@ -188,6 +432,158 @@ end
       merged
     end
 
+    # Splits a multipart/form-data body at its boundary into form fields and uploads,
+    # scanning it a chunk at a time so only one chunk and the delimiter's length are in
+    # memory. A spooled body's files go straight to temporary files. A malformed or cut
+    # body yields the parts completed before the fault.
+    def parse_multipart
+      fields = {}
+      files = {}
+      @form = fields
+      @uploads = files
+      boundary = Request.boundary(header("content-type") || "")
+      return if boundary.empty?
+      spooled = body_path
+      source = Chunks.new(spooled ? "" : body.b, spooled, true) # each chunk is appended to buf
+      delim = "\r\n--#{boundary}".b
+      keep = delim.bytesize - 1
+      buf = "\r\n".b # the body starts with "--boundary"
+      state = 0 # 0 before a delimiter, 1 after it, 2 in a part's head, 3 in its data
+      name = filename = type = ""
+      text = "".b
+      file = nil
+      file_path = ""
+      moved = 0
+      done = false
+      until done
+        progressed = true
+        while progressed && !done
+          progressed = false
+          if state == 0
+            at = buf.index(delim)
+            if at
+              buf = buf.byteslice(at + delim.bytesize, buf.bytesize) || "".b
+              state = 1
+              progressed = true
+            elsif buf.bytesize > keep
+              buf = buf.byteslice(buf.bytesize - keep, keep)
+            end
+          elsif state == 1
+            if buf.bytesize >= 2
+              done = true unless buf.byteslice(0, 2) == "\r\n" # "--" ends the body
+              buf = buf.byteslice(2, buf.bytesize) || "".b
+              state = 2
+              progressed = true
+            end
+          elsif state == 2
+            at = buf.index("\r\n\r\n")
+            if at
+              name, filename, type = Request.part_info(buf.byteslice(0, at))
+              buf = buf.byteslice(at + 4, buf.bytesize) || "".b
+              text = "".b
+              if spooled && !filename.empty? && filename != "\0"
+                file_path = Road.temp_path("upload")
+                @temp_paths << file_path
+                file = Road.create_temp(file_path)
+              end
+              state = 3
+              progressed = true
+            elsif buf.bytesize > Request::PART_HEAD_MAX
+              done = true
+            end
+          else
+            at = buf.index(delim)
+            cut = at || (buf.bytesize > keep ? buf.bytesize - keep : 0)
+            if cut > 0
+              data = buf.byteslice(0, cut)
+              out = file
+              if out
+                Road.write_all(out, data)
+                moved = Road.collect_every(moved + cut)
+              else
+                text << data
+              end
+              buf = buf.byteslice(cut, buf.bytesize - cut)
+            end
+            if at
+              out = file
+              if out
+                out.close
+                files[name] = Upload.new(name, filename, type, nil, file_path) unless name.empty?
+                file = nil
+              elsif !name.empty?
+                if filename == "\0"
+                  fields[name] = text.force_encoding(Encoding::UTF_8)
+                elsif !filename.empty?
+                  files[name] = Upload.new(name, filename, type, text)
+                end
+              end
+              state = 0
+              progressed = true
+            end
+          end
+        end
+        break if done
+        chunk = source.read
+        break unless chunk
+        buf << chunk
+      end
+      out = file
+      out&.close # a part cut off by the end of the body is dropped; cleanup removes it
+    end
+
+    PART_HEAD_MAX = 16384
+
+    # Name, filename and content type from a part's head. A field without a filename
+    # gets "\0" as its filename, so "" still means an empty file input.
+    def self.part_info(head)
+      name = ""
+      filename = "\0"
+      type = "application/octet-stream"
+      head.force_encoding(Encoding::UTF_8).split("\r\n").each do |line|
+        colon = line.index(":")
+        next unless colon
+        key = line[0, colon].strip.downcase
+        value = line[colon + 1, line.length - colon - 1].strip
+        if key == "content-disposition"
+          name = disposition_param(value, "name") || ""
+          filename = disposition_param(value, "filename") || "\0"
+        elsif key == "content-type"
+          type = value
+        end
+      end
+      [name, filename, type]
+    end
+
+    # The boundary parameter of a multipart Content-Type, unquoted, or "".
+    def self.boundary(type)
+      at = type.downcase.index("boundary=")
+      return "" unless at
+      value = type[at + 9, type.length - at - 9]
+      semi = value.index(";")
+      value = value[0, semi] if semi
+      value = value.strip
+      value = value[1, value.length - 2] if value.length >= 2 && value.start_with?("\"") && value.end_with?("\"")
+      value
+    end
+
+    # A quoted or bare parameter of a Content-Disposition value: name="clip" -> "clip".
+    # Only the base name of a filename is kept (browsers once sent full paths).
+    def self.disposition_param(value, key)
+      value.split(";").each do |part|
+        part = part.strip
+        next unless part.start_with?("#{key}=")
+        found = part[key.length + 1, part.length - key.length - 1]
+        found = found[1, found.length - 2] if found.length >= 2 && found.start_with?("\"") && found.end_with?("\"")
+        if key == "filename"
+          cut = [found.rindex("/") || -1, found.rindex("\\") || -1].max
+          found = found[cut + 1, found.length - cut - 1] if cut >= 0
+        end
+        return found
+      end
+      nil
+    end
+
     def parse_cookies(line)
       line.split(";").each_with_object({}) do |pair, cookies|
         name, value = pair.split("=", 2)
@@ -206,18 +602,22 @@ end
   end
 
   class Response
-    attr_accessor :status, :body
-    attr_reader :headers
+    attr_accessor :status
+    attr_reader :headers, :body, :file_path
 
     def initialize
       @headers = {}
       @cookies = []
+      @file_path = nil
+      @file_size = 0
       reset
     end
 
     def reset
       @status = 200
       @body = ""
+      @file_path = nil
+      @file_size = 0
       @headers.clear
       @cookies.clear unless @cookies.empty?
       self
@@ -260,7 +660,23 @@ end
     def text(body) = respond_with("text/plain", body)
     def file(content_type, body) = respond_with(content_type, body) # body: the file's bytes
 
+    # The file at path as the body, streamed from disk by the server (or by Rack through
+    # FileBody), never read whole.
+    def send_path(content_type, path)
+      @headers["content-type"] = content_type
+      @body = ""
+      @file_path = path
+      @file_size = File.size(path)
+      nil
+    end
+
+    def body=(value)
+      @file_path = nil
+      @body = value
+    end
+
     def write(str)
+      @file_path = nil
       @body = @body.frozen? ? @body + str : @body << str
       nil
     end
@@ -278,8 +694,9 @@ end
       @headers.each { |name, value| out << name << ": " << value << "\r\n" }
       @cookies.each { |line| out << "set-cookie: " << line << "\r\n" } unless @cookies.empty?
       return out << "\r\n" if NO_BODY.include?(@status)
-      out << "content-length: " << @body.bytesize.to_s << "\r\n" unless @headers.key?("content-length")
-      return out << "\r\n" if head
+      size = @file_path ? @file_size : @body.bytesize
+      out << "content-length: " << size.to_s << "\r\n" unless @headers.key?("content-length")
+      return out << "\r\n" if head || @file_path # a file follows: the server streams it
       out << "\r\n" << @body
     end
 
@@ -289,6 +706,11 @@ end
       headers = @headers.dup
       headers["set-cookie"] = @cookies.join("\n") unless @cookies.empty?
       return [@status, headers, []] if NO_BODY.include?(@status)
+      path = @file_path
+      if path
+        headers["content-length"] ||= @file_size.to_s
+        return [@status, headers, head ? [] : FileBody.new(path)]
+      end
       headers["content-length"] ||= @body.bytesize.to_s
       [@status, headers, head || @body.empty? ? [] : [@body]]
     end
@@ -297,6 +719,7 @@ end
 
     def respond_with(content_type, body)
       @headers["content-type"] = content_type
+      @file_path = nil
       @body = body
       nil
     end
@@ -314,11 +737,18 @@ end
 
     def not_found? = @not_found
 
+    # A String body is sent as text (unless a content type is set); a Hash or Array
+    # is encoded as JSON, as Roda's json plugin does for r.halt(404, {error: ...}).
     def apply(res)
       res.status = @status if @status
-      return unless @body
-      res.body = @body
-      res.headers["content-type"] ||= "text/plain"
+      body = @body
+      return unless body
+      if body.is_a?(String)
+        res.body = body
+        res.headers["content-type"] ||= "text/plain"
+      else
+        res.json(JSON.generate(body))
+      end
     end
   end
 
@@ -410,8 +840,8 @@ end
   end
 
   class Router
-    attr_reader :table, :before, :after, :not_found, :error
-    attr_accessor :store
+    attr_reader :table, :before, :after, :not_found, :error, :default_headers
+    attr_accessor :store, :log_requests, :clock
 
     def initialize
       @root = Node.new
@@ -423,6 +853,10 @@ end
       @not_found = [] # the last one registered is used
       @error = []
       @store = nil # a SessionStore, set by sessions
+      @file_to_send = nil
+      @default_headers = {} # lowercase name => value, set on every response first
+      @log_requests = false
+      @clock = nil # a block returning seconds as a Float; nil means the monotonic clock
     end
 
     def add(method, pattern, action)
@@ -451,27 +885,40 @@ end
       node.routes[method] = route
     end
 
-    # The native entry: one request in, the HTTP response appended to out.
-    def serve(method, path, query, head, body, out)
-      dispatch(@req.reset(method, path, query, head, body), @res.reset).write_to(out, method == "HEAD")
+    # The native entry: one request in, the HTTP response appended to out. A file
+    # response appends only its head; file_to_send then names the file to stream.
+    def serve(method, path, query, head, body, out, body_path = nil)
+      req = @req.reset(method, path, query, head, body, nil, body_path)
+      res = dispatch(req, @res.reset)
+      res.write_to(out, method == "HEAD")
+      file = res.file_path
+      @file_to_send = method == "HEAD" || NO_BODY.include?(res.status) ? nil : file
+      req.cleanup
+      out
     end
 
     # Road::Server's handler interface (lib/road/server.rb); head is the raw header block.
-    def respond(method, target, head, body, out)
+    def respond(method, target, head, body, out, body_path = nil)
       path, query = target.split("?", 2)
-      serve(method, path, query || "", head, body, out)
+      serve(method, path, query || "", head, body, out, body_path)
     end
+
+    # After respond: the file the server must stream after the head, or nil.
+    def file_to_send = @file_to_send
 
     # The Rack entry, for CRuby servers.
     def call(env)
       req = Request.new.reset(env["REQUEST_METHOD"] || "GET", env["PATH_INFO"] || "/",
                               env["QUERY_STRING"] || "", "", nil, env)
-      dispatch(req, Response.new).to_rack(req.method == "HEAD")
+      response = dispatch(req, Response.new).to_rack(req.method == "HEAD")
+      req.cleanup
+      response
     end
 
     private
 
     def dispatch(req, res)
+      start = @log_requests ? now : 0.0
       ctx = CURRENT
       ctx.req = req
       ctx.res = res
@@ -479,11 +926,25 @@ end
       store = @store
       ctx.store = store
       ctx.session = nil
+      defaults(res) unless @default_headers.empty?
       node = find(req.path, values)
       handle(node, route_for(node, req.method), req, res, values)
       protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
       protect(req, res) { store.save(ctx) } if store && ctx.session && res.status < 500
+      log(req, res, start) if @log_requests
       res
+    end
+
+    def now
+      clock = @clock
+      clock ? clock.call : Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    # One line per request on stdout: "GET /posts/1 200 0.215ms". The duration is
+    # whole microseconds, printed as milliseconds with three decimals.
+    def log(req, res, start)
+      us = ((now - start) * 1_000_000).round
+      $stdout.puts "#{req.method} #{req.path} #{res.status} #{us / 1000}.#{(us % 1000).to_s.rjust(3, "0")}ms"
     end
 
     # Before filters, then the route, 405 or 404. halt stops here; an error answers 500
@@ -491,7 +952,7 @@ end
     def handle(node, route, req, res, values)
       @before.each { |filter| filter.call(req.path) } unless @before.empty?
       if route
-        route.call(req, values)
+        returned(res, route.call(req, values))
       elsif node
         res.status = 405
         res["allow"] = node.allow
@@ -515,7 +976,14 @@ end
 
     def missing(res)
       res.status = 404
-      @not_found.last.call unless @not_found.empty?
+      returned(res, @not_found.last.call) unless @not_found.empty?
+    end
+
+    # A route, not_found or error block that returns a Hash or Array and wrote no body
+    # answers it as JSON, like Roda's json plugin. Other return values are ignored.
+    def returned(res, value)
+      return unless value.is_a?(Hash) || value.is_a?(Array)
+      res.json(JSON.generate(value)) if res.body.empty?
     end
 
     # Runs a handler or after filter: halt applies, an error goes to failed.
@@ -530,16 +998,25 @@ end
     def failed(req, res, error)
       $stderr.puts "#{req.method} #{req.path}: #{error.message} (#{error.class})"
       res.reset
+      defaults(res) unless @default_headers.empty?
       res.status = 500
       return res.text("Internal Server Error") if @error.empty?
-      @error.last.call(error)
+      returned(res, @error.last.call(error))
     rescue Halt => halt
       halt.apply(res)
     rescue StandardError => e
       $stderr.puts "#{req.method} #{req.path}: error handler: #{e.message} (#{e.class})"
       res.reset
+      defaults(res) unless @default_headers.empty?
       res.status = 500
       res.text "Internal Server Error"
+    end
+
+    # The default_headers, before anything else writes the response, so a route can
+    # still change them. failed puts them back after it resets the response.
+    def defaults(res)
+      headers = res.headers
+      @default_headers.each { |name, value| headers[name] = value }
     end
 
     def find(path, values)
@@ -654,6 +1131,18 @@ end
     def after(prefix = "", &action) = router.after << Filter.new(scoped(prefix), action)
     def not_found(&action) = router.not_found << action
 
+    # Headers every response starts with, 404, 405 and 500 included:
+    #   default_headers "x-frame-options" => "DENY", "x-content-type-options" => "nosniff"
+    # A route, filter or handler may overwrite or delete them. Calling it again adds to
+    # (or replaces) earlier ones. A mounted app's default_headers are not used.
+    def default_headers(headers)
+      defaults = router.default_headers
+      headers.each do |name, value|
+        defaults[Response.header_safe(name).downcase] = Response.header_safe(value.to_s)
+      end
+      nil
+    end
+
     # Serves the files under root at prefix: static "/assets", "public" answers
     # GET /assets/app.css from public/app.css (HEAD too). Only regular files; a path
     # with a "..", "." or empty segment, a backslash or a NUL is a 404, and so are
@@ -673,9 +1162,19 @@ end
       ext = dot ? file[dot + 1, file.length - dot - 1].downcase : ""
       res = CURRENT.res
       res["cache-control"] = cache_control if cache_control
-      res.file(MIME_TYPES[ext] || "application/octet-stream", File.binread(full).force_encoding(Encoding::UTF_8))
+      res.send_path(MIME_TYPES[ext] || "application/octet-stream", full) # streamed from disk
     end
     def error(&action) = router.error << action
+
+    # Logs one line per request to stdout, after the response is complete:
+    #   GET /posts/1 200 0.215ms
+    # Off by default. The optional block replaces the monotonic clock (seconds as a
+    # Float), which makes the durations reproducible in tests.
+    def log_requests(&clock)
+      router.log_requests = true
+      router.clock = clock
+      nil
+    end
 
     # Entries: serve for tests and the native path, call for Rack, handler for Road::Server.
     def serve(method, path, query, head, body, out) = router.serve(method, path, query, head, body, out)
@@ -690,9 +1189,14 @@ end
     def cookies = CURRENT.req.cookies
     def query = CURRENT.req.query
     def form = CURRENT.req.form
+    # A file from a multipart form (Road::Upload: filename, content_type, path, data, save_as), or nil.
+    def upload(name) = CURRENT.req.uploads[name]
+    def uploads = CURRENT.req.uploads
     def body = CURRENT.req.body
     def header(name) = CURRENT.req.header(name)
     def path = CURRENT.req.path
+    def host = CURRENT.req.host
+    def ip = CURRENT.req.ip
 
     # The session Hash (String keys and values), loaded on first use. Needs a store:
     # require lib/road/session.rb and call sessions(secret: ...) in the app.

@@ -101,6 +101,9 @@ The rules that follow from this:
 | `before(prefix = nil) { }`, `after(prefix = nil) { }` | Filters, in declaration order, for every request under the prefix (all requests without one), including 404s. A prefix segment `:name` matches any one segment |
 | `not_found { }` | Runs for unmatched paths and `not_found!`; the status is already 404 |
 | `error { \|e\| }` | Runs when a route or filter raises a `StandardError`; the response was reset and the status is 500. The error is logged to stderr first |
+| `default_headers "x-frame-options" => "DENY", ...` | Headers every response starts with, set before filters and the route run, so they can overwrite or delete them. 404, 405, halts and 500s carry them too (an error puts them back after resetting the response). A later call adds or replaces names; a mounted app's are not used. Probe: `probes/api/default_headers.rb` |
+| `log_requests` | Off by default. Prints one line per request to stdout once the response is complete, 404s, halts and 500s included: `GET /posts/1 200 0.215ms` (method, path without the query, status, duration in ms with three decimals). An optional block replaces the monotonic clock (`log_requests { fake_seconds }`) for reproducible output. Probe: `probes/api/request_log.rb` |
+| `cors origins: [...], methods:, headers: ["*"], expose: [], max_age: 600, credentials: false` | `require_relative ".../lib/road/cors"`. A before filter answers a preflight (`OPTIONS` with `Access-Control-Request-Method`) from an allowed origin with 204, the methods, the headers (`"*"` echoes what was asked) and the max age; an after filter adds `access-control-allow-origin` (and `vary: origin`, credentials, expose) to every response for that origin, 404s and 500s included. `origins: ["*"]` allows any origin, echoed back when `credentials: true`. Other origins get no CORS headers. Probe: `probes/api/cors.rb` |
 
 Unknown paths answer 404. A known path with another method answers 405 with `Allow`.
 `HEAD` uses the `GET` route when there is no `HEAD` route, and sends no body.
@@ -110,12 +113,16 @@ Unknown paths answer 404. A known path with another method answers 405 with `All
 | Helper | Returns |
 | --- | --- |
 | `params` | Path captures, then urlencoded form fields, then query fields, merged into one `Hash[String, String]`; path wins |
-| `query`, `form` | Query string and urlencoded body, parsed on first use |
+| `query`, `form` | Query string, and the urlencoded body or a multipart body's text fields, parsed on first use |
+| `upload(name)`, `uploads` | Files of a `multipart/form-data` body as `Road::Upload` (`filename`, `content_type`, `size`, `path`, `data`, `save_as(dest)`), or nil. Big files never sit in memory: a body over `SPOOL_AT` (1 MiB) is spooled to an owner-only temp file as it arrives, the multipart scanner reads it a chunk at a time, and each file part goes to its own temp file (`path`). `save_as(dest)` moves it there (mode 0644); unsaved temp files are removed after the response. `data` reads the whole file, so use `path` or `save_as` for big ones. The native server refuses bodies over `MAX_BODY` (64 KiB unless the env var raises it). Bracketed keys stay flat (`params["players[0][id]"]`). Probes: `probes/api/multipart.rb`, `probes/server/check.rb`; peak RSS: `bin/membench` |
+| `req.body_path` | The file holding a spooled body, or nil |
 | `json_body` | `JSON.parse` of the body; malformed JSON halts with 400 |
 | `body` | Raw body String |
 | `header(name)` | Request header, case-insensitive, or nil |
 | `cookie(name)`, `cookies` | Request cookies, parsed on first use |
 | `path`, `request_method` | As received |
+| `host` | The Host header without its port (Rack: `SERVER_NAME` as fallback) |
+| `ip` | The client address like Rack's `request.ip`: the rightmost `X-Forwarded-For` entry that is not a private or loopback address, else `X-Real-IP`, else Rack's `REMOTE_ADDR`. The native server does not see the socket peer, so it must run behind a proxy that sets these. Probe: `probes/api/client.rb` |
 | `req` | The `Road::Request` itself |
 
 ### Response helpers
@@ -128,7 +135,8 @@ Unknown paths answer 404. A known path with another method answers 405 with `All
 | `content_type(type)`, `set_header(name, value)` | Response headers (names are lowercased) |
 | `set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)` | Adds a `set-cookie` line; the value is percent-encoded |
 | `delete_cookie(name, path: "/")` | Expires a cookie |
-| `halt(status = nil, body = nil)` | Stops the route or filter at once; the response is sent as it stands (after filters still run) |
+| `halt(status = nil, body = nil)` | Stops the route or filter at once; the response is sent as it stands (after filters still run). A Hash or Array body is sent as JSON (`halt 404, {error: "not_found"}`) |
+| A route block returning a Hash or Array | Sent as JSON when the block wrote no body, like Roda's `json` plugin; also for `not_found` and `error` blocks. Other return values are ignored. Probe: `probes/api/returns.rb` |
 | `redirect(location, status = 302)` | Sets `location` and halts |
 | `not_found!` | Halts into the `not_found` handler |
 | `res` | The `Road::Response` itself |
@@ -166,15 +174,15 @@ on Spinel, and the table says what Road does instead.
 | `params` merged | yes | `r.params` | **must** | String values only. Nested `a[b]=` / arrays: later |
 | Query, form, raw body | yes | yes | **must** (done) | |
 | JSON body | `JSON.parse(request.body.read)` | `json_parser` plugin | **must** (`json_body`) | |
-| JSON response | `json` (sinatra-contrib) | `json` plugin | **must** | |
+| JSON response | `json` (sinatra-contrib) | `json` plugin | **must** (done) | `json value`, or return a Hash/Array from the block; `halt 404, {error: ...}` |
 | Headers in / out | `request.env`, `headers` | `r.env`, `response[]` | **must** | |
 | Status, content type | `status`, `content_type` | `response.status=` | **must** | |
 | Redirect | halts | halts | **must** | |
 | `halt` | `throw :halt` | `r.halt` | **must** | Exception, not `throw` |
 | Cookies | `request.cookies`, `response.set_cookie` | `cookies` plugin | **must** | |
-| Multipart / file uploads | yes | yes | should | Needs a multipart parser; the server already caps bodies |
-| `send_file`, attachment | yes | `sinatra_helpers` | should | |
-| Client IP, `X-Forwarded-For`, `ssl?` | yes | yes | should | Behind a proxy only, configured explicitly |
+| Multipart / file uploads | yes | yes | **must** (done) | `upload(name)`; raise `MAX_BODY` for photos. Nested `a[b]` keys: later |
+| `send_file`, attachment | yes | `send_file` plugin | **must** (done) | `send_file(dir, name, cache_control)` streams a file under dir from disk (type from the extension); `res.send_path(type, path)` for an explicit type. Attachment disposition: `set_header "content-disposition", ...` |
+| Client IP, `X-Forwarded-For`, host | yes | `r.ip`, `r.host` | **must** (`ip`, `host`) | From proxy headers natively (the server does not see the peer); `ssl?`: later |
 | Content negotiation (`provides`, `Accept`) | yes | `type_routing` | later | |
 | ETag / Last-Modified / caching helpers | yes | `caching` | later | |
 
@@ -185,6 +193,9 @@ on Spinel, and the table says what Road does instead.
 | before / after filters | yes, with patterns | `hooks` plugin | **must** | Prefix-scoped; `:param` segments allowed (`before "/posts/:id"`) |
 | `not_found` handler | yes | `not_found` plugin | **must** | |
 | `error` handler | per class or status | `error_handler` plugin | **must** | One handler; `case e` inside it for per-class handling. Per-class registration: later |
+| Default response headers | `headers` in a filter | `default_headers` plugin | **must** (done) | `default_headers "x-frame-options" => "DENY"` |
+| Request log | `Rack::CommonLogger` | `common_logger` plugin | **must** (`log_requests`) | Method, path, status and duration on stdout; no client IP or response size yet |
+| CORS | `sinatra-cross_origin`, rack-cors | rack-cors | **must** (`cors`) | Built in, since Rack middleware doesn't run natively |
 
 ### Sessions, assets, views
 
@@ -193,7 +204,7 @@ on Spinel, and the table says what Road does instead.
 | Signed cookie sessions | `enable :sessions` | `sessions` plugin | **should** (done) | `require_relative ".../lib/road/session"`, then `sessions secret: ENV.fetch("SESSION_SECRET")` (32 bytes or more; `cookie:`, `max_age:`, `secure:`). `session` is a Hash of String keys and values in one cookie, base64url(JSON) signed with HMAC-SHA256, written only when it changed. Spinel master's own `openssl` and `securerandom` packages link the system libcrypto natively, with no threaded runtime; apps that skip the file link no crypto. Probe: `probes/api/session.rb` |
 | CSRF protection | rack-protection | `route_csrf` | **should** (done) | `csrf_protection` makes POST, PUT, PATCH and DELETE carry the session's token (`csrf_tag` in forms, or an `X-CSRF-Token` header), else 403 |
 | Flash messages | sinatra-flash | `flash` | later | After sessions |
-| Static files from `public/` | yes | `public` plugin | **should** (done) | `static "/assets", "public"` (`cache_control:` defaults to an hour) serves regular files with a Content-Type from the extension; `..`, `.`, empty segments and dotfiles are 404s. Files are read per request; in production a proxy or CDN usually serves them. Probe: `probes/api/static.rb` |
+| Static files from `public/` | yes | `public` plugin | **should** (done) | `static "/assets", "public"` (`cache_control:` defaults to an hour) serves regular files with a Content-Type from the extension; `..`, `.`, empty segments and dotfiles are 404s. Files are streamed from disk per request; in production a proxy or CDN usually serves them. Probe: `probes/api/static.rb` |
 | Templates | ERB/Haml via Tilt | `render` via Tilt | **should** (done, precompiled) | Tilt evaluates templates at run time with `binding`, which Spinel refuses. `bin/road-views views` compiles `views/**/*.erb` into `views.rb`, one method of `Views` per template, keyword locals declared Rails-style (`<%# locals: (post:) %>`). `<%= %>` escapes, `<%== %>` is raw (partials), `<%= yield %>` takes the layout's block: `html Views.layout(title: t) { Views.show(post: post) }`. `bin/probe` fails when a generated file is stale. Probe: `probes/views`; the board uses it |
 | Layouts | yes | yes | should | With precompiled templates |
 | Escaping | `Rack::Utils.escape_html` | `h` plugin | **must** (done) | `Road.h` |

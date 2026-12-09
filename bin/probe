@@ -13,6 +13,7 @@
 require "json"
 require "pathname"
 require "rbconfig"
+require_relative "../lib/road/version"
 
 EDGE = !ARGV.delete("--edge").nil?
 ROOT = Pathname(__dir__).parent.expand_path
@@ -22,7 +23,7 @@ SPIN = if EDGE
 else
   Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
 end
-REV = "b0c011c47541828faf858112f08b6c598ca5b2b8"
+REV = Road::SPINEL # lib/road/version.rb
 EDGE_BRANCH = "master"
 EDGE_BUILD_SECONDS = 1200
 COMPILE_SECONDS = 30
@@ -75,7 +76,13 @@ def verify(args, name, expected, env = {}, timeout = 60)
   result
 end
 
-def compile_probe(source, name, flags = ["--strict-require"])
+# road/sqlite requires "spinoff/sqlite" from the spin-off gem (Gemfile); spinel finds it
+# through -I, as bin/road-build does for apps.
+def spinoff_lib
+  @spinoff_lib ||= capture("bundle", "exec", "ruby", "-e", 'print Gem::Specification.find_by_name("spin-off").full_gem_path') + "/lib"
+end
+
+def compile_probe(source, name, flags = ["--strict-require", "-I", ROOT / "lib", "-I", spinoff_lib])
   binary = OUT / name
   args = [SPIN / "bin/spinel", *flags, source, "-o", binary]
   [binary, run(args, OUT / "#{name}.build.log", COMPILE_SECONDS)]
@@ -140,6 +147,21 @@ def update_edge
   rev
 end
 
+# Road::VERSION must be the newest release in CHANGELOG.md, so a release is never
+# left half done (bin/release does both).
+def version_check
+  version = (ROOT / "lib/road/version.rb").read[/VERSION = "([^"]+)"/, 1].to_s
+  log = (ROOT / "CHANGELOG.md").read
+  newest = log[/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d\d-\d\d$/, 1].to_s
+  unreleased = log.index("\n## [Unreleased]\n")
+  release = log.index(/^## \[\d/)
+  problem = if !version.match?(/\A\d+\.\d+\.\d+\z/) then "Road::VERSION #{version.inspect} is not X.Y.Z"
+            elsif version != newest then "Road::VERSION #{version} but CHANGELOG's newest dated release is #{newest.inspect}"
+            elsif unreleased.nil? || release.nil? || unreleased > release then "CHANGELOG needs ## [Unreleased] above ## [#{version}]"
+            end
+  {"status" => problem ? "failure" : "pass", "diagnostic" => problem || "Road::VERSION #{version}"}
+end
+
 def main
   rev = EDGE ? update_edge : REV
   abort "Set SPINEL_ROOT to a checkout at #{REV}" if capture("git", "-C", SPIN, "rev-parse", "HEAD") != rev
@@ -148,6 +170,7 @@ def main
   matrix = {}
   report = {"platform" => capture("uname", "-srm"), "ruby" => capture("ruby", "-v"), "spinel" => rev,
             "pinned" => REV, "edge" => EDGE, "compiler" => compiler_version, "checks" => matrix}
+  matrix["meta/version"] = version_check
   parity(matrix)
   puts JSON.pretty_generate(report)
   failing = matrix.reject { |_, v| v["status"] == "pass" }.keys

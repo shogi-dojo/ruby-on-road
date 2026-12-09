@@ -82,7 +82,8 @@ Staging safety:
 
 Locally:
 
-    $SPINEL_ROOT/bin/spinel --strict-require examples/board/bin/server.rb -o build/board/server
+    SPINEL_ROOT=... bin/road-build examples/board/bin/server.rb -o build/board/server
+    BOARD_DB=build/board/local.sqlite3 build/board/server migrate
     BOARD_DB=build/board/local.sqlite3 PORT=8080 build/board/server &
     bin/board-load --label native                                          # users scenario
     bin/board-load --scenario raw --endpoint /api/posts/:id --levels 10000,20000,40000 --label native

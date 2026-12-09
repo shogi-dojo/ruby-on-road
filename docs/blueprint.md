@@ -137,7 +137,7 @@ Views are ERB files compiled to plain Ruby methods: `views/posts/show.erb` becom
     slices/<name>/               # optional bounded areas with the same shape
     test/*_test.rb               # Minitest against App.serve
     probes/requests.txt          # parity requests for road check
-    bin/server.rb                # native entry: Road::Server.run(App)
+    bin/server.rb                # native entry: `migrate`, or `serve` (Road::Server.run(App))
     config.ru                    # CRuby entry: run App
     AGENTS.md                    # edit points and verification commands
 

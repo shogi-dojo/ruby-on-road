@@ -1,0 +1,21 @@
+require_relative "lib/road/version"
+
+# Ruby on Road ships as the gem "road", the way Rails ships as "rails".
+Gem::Specification.new do |s|
+  s.name = "road"
+  s.version = Road::VERSION
+  s.summary = "Ruby on Road: a small web framework that runs on CRuby and compiles to a native binary with Spinel"
+  s.description = "Routes, filters, JSON, cookies, sessions, CORS, uploads and an HTTP/1.1 server, written " \
+                  "without metaprogramming so one app runs on Rack under CRuby and builds into one native " \
+                  "executable with Spinel (bin/road-build). Road::SQLite needs the spin-off gem."
+  s.authors = ["Ruby on Road contributors"]
+  s.license = "MIT"
+  s.homepage = "https://github.com/shogi-dojo/ruby-on-road"
+  s.metadata = {"changelog_uri" => "https://github.com/shogi-dojo/ruby-on-road/blob/main/CHANGELOG.md",
+                "source_code_uri" => "https://github.com/shogi-dojo/ruby-on-road"}
+  s.files = Dir["lib/**/*.rb"] + ["bin/road-build", "README.md", "CHANGELOG.md", "LICENSE"]
+  s.bindir = "bin"
+  s.executables = ["road-build"]
+  s.required_ruby_version = ">= 3.3"
+  # Optional: road/sqlite requires "spinoff/sqlite". Apps that use it add gem "spin-off", "~> 0.2".
+end

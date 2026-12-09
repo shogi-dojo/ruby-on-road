@@ -1,5 +1,6 @@
+*.gem
 /.bundle/
-/build/
-/vendor/bundle/
-/notes/
 /.env.*
+/build/
+/notes/
+/vendor/bundle/

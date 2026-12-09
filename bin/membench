@@ -1,0 +1,98 @@
+#!/usr/bin/env ruby
+# Peak RSS of the server while it takes a big multipart upload and streams it back,
+# natively and on CRuby, so big files stay off the heap (as in telethon.rb's
+# rake bench:memory). Fails when a peak is over the ceiling.
+#
+#   SPINEL_ROOT=~/projects/spinel bin/membench [--mb 1024] [--cruby-mb 256] [--ceiling 64] [--cruby-ceiling 256]
+#
+# Measured 2026-12-09, macOS arm64: native 1 GB peaks at 42 MB (43 MB at 256 MB, so
+# flat); CRuby peaks at 122 MB for 64 MB and 192 MB for 256 MB, still rising, since its
+# malloc keeps freed chunk buffers (jemalloc did not change that). CRuby is the dev
+# runtime, so it gets a looser ceiling; deploy the native binary.
+#
+# The server is probes/server/app.rb (POST /upload, GET /files/:name), built with
+# bin/road-build. RSS is sampled from ps every 20 ms.
+require "fileutils"
+require "optparse"
+require "socket"
+
+ROOT = File.expand_path("..", __dir__)
+opts = {mb: 1024, cruby_mb: 256, ceiling: 64, cruby_ceiling: 256}
+OptionParser.new do |o|
+  o.on("--mb N", Integer, "native transfer size in MB (default 1024)") { |v| opts[:mb] = v }
+  o.on("--cruby-mb N", Integer, "CRuby transfer size in MB (default 256)") { |v| opts[:cruby_mb] = v }
+  o.on("--ceiling N", Integer, "fail when the native peak RSS is over N MB (default 64)") { |v| opts[:ceiling] = v }
+  o.on("--cruby-ceiling N", Integer, "fail when the CRuby peak RSS is over N MB (default 256)") { |v| opts[:cruby_ceiling] = v }
+end.parse!
+
+DIR = File.join(ROOT, "build/membench")
+FileUtils.rm_rf(DIR)
+FileUtils.mkdir_p(File.join(DIR, "tmp"))
+FileUtils.mkdir_p(File.join(DIR, "saved"))
+binary = File.join(DIR, "server")
+system(File.join(ROOT, "bin/road-build"), File.join(ROOT, "probes/server/app.rb"), "-o", binary) or abort "build failed"
+
+def rss_kb(pid) = `ps -o rss= -p #{pid}`.strip.to_i
+
+def free_port
+  server = TCPServer.new("127.0.0.1", 0)
+  server.addr[1]
+ensure
+  server&.close
+end
+
+def make_file(path, mb)
+  block = Random.new(42).bytes(1024 * 1024)
+  File.open(path, "wb") { |f| mb.times { f.write(block) } }
+end
+
+# Starts the server, uploads then downloads a file of mb MB, and returns peak RSS in MB.
+def measure(label, command, mb)
+  src = File.join(DIR, "#{label}.bin")
+  make_file(src, mb)
+  port = free_port
+  env = {"PORT" => port.to_s, "WORKERS" => "1", "MAX_BODY" => ((mb + 1) * 1024 * 1024).to_s,
+         "TMPDIR" => File.join(DIR, "tmp"), "SAVE_DIR" => File.join(DIR, "saved"), "IDLE_TIMEOUT" => "60"}
+  pid = Process.spawn(env, *command, out: File::NULL, err: File::NULL)
+  up = lambda do
+    TCPSocket.new("127.0.0.1", port).close
+    true
+  rescue SystemCallError
+    false
+  end
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+  sleep 0.05 until up.call || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+  abort "#{label} server did not start" unless up.call
+  idle = rss_kb(pid)
+  peak = idle
+  sampling = true
+  sampler = Thread.new do
+    while sampling
+      peak = [peak, rss_kb(pid)].max
+      sleep 0.02
+    end
+  end
+  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  posted = `curl -s --max-time 600 -F note=bench -F file=@#{src} http://127.0.0.1:#{port}/upload`
+  down = `curl -s --max-time 600 -o #{File.join(DIR, "#{label}.back")} -w "%{http_code} %{size_download}" http://127.0.0.1:#{port}/files/#{label}.bin`
+  seconds = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+  sampling = false
+  sampler.join
+  Process.kill("TERM", pid)
+  Process.wait(pid)
+  same = FileUtils.compare_file(src, File.join(DIR, "#{label}.back"))
+  left = Dir.children(File.join(DIR, "tmp")).size
+  FileUtils.rm_f([src, File.join(DIR, "#{label}.back"), File.join(DIR, "saved/#{label}.bin")])
+  puts format("%-7s %5d MB up and down in %5.1fs: idle %5.1f MB, peak %6.1f MB | same=%s temp_left=%d | %s | %s",
+              label, mb, seconds, idle / 1024.0, peak / 1024.0, same, left, posted.split(" sum=").first, down)
+  [peak / 1024.0, same && left.zero?]
+end
+
+native, native_ok = measure("native", [binary], opts[:mb])
+cruby, cruby_ok = measure("cruby", [RbConfig.ruby, File.join(ROOT, "probes/server/app.rb")], opts[:cruby_mb])
+failed = []
+failed << "native peak #{native.round(1)} MB over #{opts[:ceiling]} MB" if native > opts[:ceiling]
+failed << "CRuby peak #{cruby.round(1)} MB over #{opts[:cruby_ceiling]} MB" if cruby > opts[:cruby_ceiling]
+failed << "bytes differ or temporary files were left" unless native_ok && cruby_ok
+abort failed.join("; ") unless failed.empty?
+puts "peaks within the ceilings (native #{opts[:ceiling]} MB, CRuby #{opts[:cruby_ceiling]} MB)"
