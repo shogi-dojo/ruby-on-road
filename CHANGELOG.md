@@ -14,6 +14,13 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 - The development Gemfile takes spin-off from its `v0.2.0` tag instead of a branch.
 
+### Fixed
+
+- An app that uses `openssl` without `sessions` compiles natively. The session store was
+  nil without sessions, and Spinel bound `store.load` on it to `OpenSSL::X509::Certificate.load`;
+  it is now always a store, the no-op `SessionStore` until `sessions` replaces it. Probe:
+  `probes/api/openssl_no_sessions.rb`.
+
 ## [0.2.0] - 2026-12-09
 
 The app API (milestone M2 groundwork) and the Roda features the games backend needs.
