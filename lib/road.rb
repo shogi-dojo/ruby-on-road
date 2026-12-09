@@ -16,12 +16,14 @@ require_relative "road/version"
 # adapter for CRuby; Road::Server (lib/road/server.rb) serves the native binary.
 class Road
   STATUS_TEXT = {
-    200 => "OK", 201 => "Created", 204 => "No Content", 205 => "Reset Content",
+    200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 205 => "Reset Content",
     301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
     307 => "Temporary Redirect", 308 => "Permanent Redirect",
     400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
-    405 => "Method Not Allowed", 422 => "Unprocessable Content",
-    500 => "Internal Server Error", 503 => "Service Unavailable"
+    405 => "Method Not Allowed", 406 => "Not Acceptable", 409 => "Conflict", 410 => "Gone",
+    413 => "Content Too Large", 415 => "Unsupported Media Type", 418 => "I'm a teapot",
+    422 => "Unprocessable Content", 429 => "Too Many Requests",
+    500 => "Internal Server Error", 502 => "Bad Gateway", 503 => "Service Unavailable"
   }.freeze
   STATUS_LINES = STATUS_TEXT.to_h { |code, text| [code, "HTTP/1.1 #{code} #{text}\r\n"] }.freeze
   NO_BODY = [204, 205, 304].freeze
@@ -189,6 +191,43 @@ class Road
     end
   end
 
+  # Raised by halt, redirect and not_found! to stop a route or filter at once. It is
+  # an Exception, not a StandardError, so `rescue => e` in app code lets it through.
+  class Halt < Exception
+    def initialize(status, body, not_found = false)
+      super("halt")
+      @status = status
+      @body = body
+      @not_found = not_found
+    end
+
+    def not_found? = @not_found
+
+    def apply(res)
+      res.status = @status if @status
+      return unless @body
+      res.body = @body
+      res.headers["content-type"] ||= "text/plain"
+    end
+  end
+
+  # A before or after block, for every path or for those under a prefix.
+  class Filter
+    def initialize(prefix, action)
+      @prefix = prefix.delete_suffix("/")
+      @action = action
+    end
+
+    def call(path)
+      @action.call if covers?(path)
+    end
+
+    def covers?(path)
+      return true if @prefix.empty? || path == @prefix
+      path.start_with?(@prefix) && path.getbyte(@prefix.length) == 47 # "/"
+    end
+  end
+
   # An action and the names of the path parameters it receives, in order.
   class Route
     attr_reader :param_names
@@ -229,10 +268,16 @@ class Road
   end
 
   class Router
+    attr_reader :before, :after, :not_found, :error
+
     def initialize
       @root = Node.new
       @req = Request.new
       @res = Response.new
+      @before = []
+      @after = []
+      @not_found = [] # the last one registered is used
+      @error = []
     end
 
     def add(method, pattern, action)
@@ -279,23 +324,54 @@ class Road
       CURRENT.res = res
       values = []
       node = find(req.path, values)
-      route = node&.routes&.[](req.method)
+      handle(node, node&.routes&.[](req.method), req, res, values)
+      protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
+      res
+    end
+
+    # Before filters, then the route, 405 or 404. halt stops here; an error answers 500
+    # (logged to stderr, the process keeps serving) or whatever the error handler says.
+    def handle(node, route, req, res, values)
+      @before.each { |filter| filter.call(req.path) } unless @before.empty?
       if route
-        run(route, req, res, values)
+        route.call(req, values)
       elsif node
         res.status = 405
         res["allow"] = node.allow
       else
-        res.status = 404
+        missing(res)
       end
-      res
+    rescue Halt => halt
+      halt.apply(res)
+      protect(req, res) { missing(res) } if halt.not_found?
+    rescue StandardError => e
+      failed(req, res, e)
     end
 
-    # An action that raises answers 500 and is logged to stderr; the process keeps serving.
-    def run(route, req, res, values)
-      route.call(req, values)
+    def missing(res)
+      res.status = 404
+      @not_found.last.call unless @not_found.empty?
+    end
+
+    # Runs a handler or after filter: halt applies, an error goes to failed.
+    def protect(req, res)
+      yield
+    rescue Halt => halt
+      halt.apply(res)
     rescue StandardError => e
-      $stderr.puts "#{req.method} #{req.path}: #{e.message} (#{e.class})"
+      failed(req, res, e)
+    end
+
+    def failed(req, res, error)
+      $stderr.puts "#{req.method} #{req.path}: #{error.message} (#{error.class})"
+      res.reset
+      res.status = 500
+      return res.text("Internal Server Error") if @error.empty?
+      @error.last.call(error)
+    rescue Halt => halt
+      halt.apply(res)
+    rescue StandardError => e
+      $stderr.puts "#{req.method} #{req.path}: error handler: #{e.message} (#{e.class})"
       res.reset
       res.status = 500
       res.text "Internal Server Error"
@@ -362,6 +438,14 @@ class Road
     def head(pattern, &action) = router.add("HEAD", pattern, action)
     def options(pattern, &action) = router.add("OPTIONS", pattern, action)
 
+    # Filters and handlers. before/after run in declaration order for every request
+    # under prefix (all requests without one), 404s included; after runs even when the
+    # route halted or failed. not_found and error: the last one registered is used.
+    def before(prefix = "", &action) = router.before << Filter.new(prefix, action)
+    def after(prefix = "", &action) = router.after << Filter.new(prefix, action)
+    def not_found(&action) = router.not_found << action
+    def error(&action) = router.error << action
+
     # Entries: serve for tests and the native path, call for Rack, handler for Road::Server.
     def serve(method, path, query, head, body, out) = router.serve(method, path, query, head, body, out)
     def call(env) = router.call(env)
@@ -385,5 +469,14 @@ class Road
     def status(code) = CURRENT.res.status = code
     def content_type(type) = CURRENT.res["content-type"] = type
     def set_header(name, value) = CURRENT.res[name] = value
+
+    # Stopping early: the response is sent as it stands, after filters still run.
+    def halt(status = nil, body = nil) = raise(Halt.new(status, body))
+    def not_found! = raise(Halt.new(404, nil, true))
+
+    def redirect(location, status = 302)
+      CURRENT.res.redirect(location, status)
+      raise Halt.new(nil, nil)
+    end
   end
 end

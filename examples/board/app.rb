@@ -43,7 +43,7 @@ class Board < Road
       html Views.index(POSTS.latest(LATEST), "Title and body are required.", title, content)
     else
       id = POSTS.create(title, content)
-      res.redirect "/posts/#{id}", 303
+      redirect "/posts/#{id}", 303
     end
   end
 end
