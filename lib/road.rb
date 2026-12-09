@@ -30,6 +30,15 @@ class Road
   NO_BODY = [204, 205, 304].freeze
   HTML_ESCAPES = {"&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&#39;"}.freeze
   HTML_SPECIAL = /[&<>"']/
+  MIME_TYPES = {
+    "html" => "text/html; charset=utf-8", "css" => "text/css; charset=utf-8",
+    "js" => "text/javascript; charset=utf-8", "mjs" => "text/javascript; charset=utf-8",
+    "json" => "application/json", "txt" => "text/plain; charset=utf-8", "xml" => "application/xml",
+    "svg" => "image/svg+xml", "png" => "image/png", "jpg" => "image/jpeg", "jpeg" => "image/jpeg",
+    "gif" => "image/gif", "webp" => "image/webp", "avif" => "image/avif", "ico" => "image/x-icon",
+    "woff" => "font/woff", "woff2" => "font/woff2", "pdf" => "application/pdf",
+    "wasm" => "application/wasm", "map" => "application/json", "webmanifest" => "application/manifest+json"
+  }.freeze
 
   # Decodes "+" and "%XX" (query and form encoding) into a UTF-8 String.
   def self.unescape(str)
@@ -68,6 +77,14 @@ def self.digits?(str)
   str.each_byte { |b| return false if b < 48 || b > 57 }
   true
 end
+
+  # A relative file path with no way out of its root: no "..", "." or empty segment,
+  # no dotfile, no backslash or NUL.
+  def self.safe_path?(path)
+    return false if path.empty? || path.include?("\\") || path.include?("\0")
+    path.split("/", -1).each { |part| return false if part.empty? || part.start_with?(".") }
+    true
+  end
 
   def self.h(value)
     str = value.to_s
@@ -241,6 +258,7 @@ end
     def html(body) = respond_with("text/html; charset=utf-8", body)
     def json(body) = respond_with("application/json", body) # body is encoded JSON
     def text(body) = respond_with("text/plain", body)
+    def file(content_type, body) = respond_with(content_type, body) # body: the file's bytes
 
     def write(str)
       @body = @body.frozen? ? @body + str : @body << str
@@ -635,6 +653,28 @@ end
     def before(prefix = "", &action) = router.before << Filter.new(scoped(prefix), action)
     def after(prefix = "", &action) = router.after << Filter.new(scoped(prefix), action)
     def not_found(&action) = router.not_found << action
+
+    # Serves the files under root at prefix: static "/assets", "public" answers
+    # GET /assets/app.css from public/app.css (HEAD too). Only regular files; a path
+    # with a "..", "." or empty segment, a backslash or a NUL is a 404, and so are
+    # dotfiles. Content-Type comes from the extension (MIME_TYPES, else
+    # application/octet-stream). Behind a proxy or CDN, let that serve them instead.
+    def static(prefix, root, cache_control: "public, max-age=3600")
+      dir = root.delete_suffix("/")
+      get(Road.join(prefix, "*file")) { |file| send_file(dir, file, cache_control) }
+    end
+
+    # The response for one file under dir, or not_found!.
+    def send_file(dir, file, cache_control)
+      not_found! unless Road.safe_path?(file)
+      full = "#{dir}/#{file}"
+      not_found! unless File.file?(full)
+      dot = file.rindex(".")
+      ext = dot ? file[dot + 1, file.length - dot - 1].downcase : ""
+      res = CURRENT.res
+      res["cache-control"] = cache_control if cache_control
+      res.file(MIME_TYPES[ext] || "application/octet-stream", File.binread(full).force_encoding(Encoding::UTF_8))
+    end
     def error(&action) = router.error << action
 
     # Entries: serve for tests and the native path, call for Rack, handler for Road::Server.

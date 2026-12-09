@@ -33,6 +33,7 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Native transport over epoll (Linux) or kqueue (macOS) and raw descriptors through FFI.
 - `Road::SQLite`: prepared statements over libsqlite3 through FFI, the sqlite3 gem on CRuby.
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
+- Static files: `static "/assets", "public"`.
 - Precompiled ERB views: `bin/road-views` turns `views/**/*.erb` into one Ruby
   module of view methods; the board example uses it, with `:id(int)` routes.
 - Signed cookie sessions (`sessions secret:`, `session`) and CSRF protection
