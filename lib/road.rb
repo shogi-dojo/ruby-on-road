@@ -104,6 +104,27 @@ end
     str.match?(HTML_SPECIAL) ? str.gsub(HTML_SPECIAL, HTML_ESCAPES) : str
   end
 
+  # A file from a multipart/form-data body. data holds its bytes (the server caps the
+  # body at MAX_BODY, so it is in memory, not a tempfile).
+  class Upload
+    attr_reader :name, :filename, :content_type, :data
+
+    def initialize(name, filename, content_type, data)
+      @name = name
+      @filename = filename
+      @content_type = content_type
+      @data = data
+    end
+
+    def size = @data.bytesize
+
+    # Writes the bytes to path and returns path.
+    def save(path)
+      File.binwrite(path, @data)
+      path
+    end
+  end
+
   class Request
     attr_reader :method, :path, :query_string, :env
 
@@ -120,7 +141,7 @@ end
       @body = body
       @env = env
       @param_names = @param_values = nil
-      @params = @path_params = @query = @form = @headers = @cookies = nil
+      @params = @path_params = @query = @form = @headers = @cookies = @uploads = nil
       self
     end
 
@@ -158,9 +179,17 @@ end
       @cookies ||= parse_cookies(header("cookie") || "")
     end
 
+    # A urlencoded or multipart form body.
     def form?
       type = header("content-type")
-      type ? type.downcase.start_with?("application/x-www-form-urlencoded") : false
+      return false unless type
+      type = type.downcase
+      type.start_with?("application/x-www-form-urlencoded") || type.start_with?("multipart/form-data")
+    end
+
+    def multipart?
+      type = header("content-type")
+      type ? type.downcase.start_with?("multipart/form-data") : false
     end
 
     def body
@@ -172,9 +201,22 @@ end
       @query ||= Road.parse_pairs(@query_string)
     end
 
-    # The application/x-www-form-urlencoded body as a Hash of Strings.
+    # The form fields as a Hash of Strings: the urlencoded body, or the text fields of a
+    # multipart body (its files are in uploads).
     def form
-      @form ||= Road.parse_pairs(body.dup.force_encoding(Encoding::UTF_8))
+      return @form if @form
+      return @form = Road.parse_pairs(body.dup.force_encoding(Encoding::UTF_8)) unless multipart?
+      parse_multipart
+      @form
+    end
+
+    # The files of a multipart/form-data body by field name, as Road::Upload. A file
+    # input left empty (no filename) is not there.
+    def uploads
+      return @uploads if @uploads
+      return @uploads = {} unless multipart?
+      parse_multipart
+      @uploads
     end
 
     # The Host header without its port, or the Rack SERVER_NAME; "" when neither is there.
@@ -223,6 +265,85 @@ end
       form.each { |key, value| merged[key] = value } if form?
       path_params.each { |key, value| merged[key] = value }
       merged
+    end
+
+    # Splits a multipart/form-data body at its boundary into form fields and uploads.
+    # A malformed body yields what was read before the fault.
+    def parse_multipart
+      fields = {}
+      files = {}
+      @form = fields
+      @uploads = files
+      boundary = Request.boundary(header("content-type") || "")
+      return if boundary.empty?
+      raw = body.b
+      delim = "--#{boundary}".b
+      pos = raw.index(delim)
+      return unless pos
+      pos += delim.bytesize
+      while raw[pos, 2] == "\r\n"
+        head_end = raw.index("\r\n\r\n", pos + 2)
+        break unless head_end
+        head = raw[pos + 2, head_end - pos - 2]
+        start = head_end + 4
+        stop = raw.index("\r\n#{delim}", start)
+        break unless stop
+        add_part(head, raw[start, stop - start], fields, files)
+        pos = stop + 2 + delim.bytesize
+      end
+    end
+
+    def add_part(head, data, fields, files)
+      name = nil
+      filename = nil
+      type = "application/octet-stream"
+      head.force_encoding(Encoding::UTF_8).split("\r\n").each do |line|
+        colon = line.index(":")
+        next unless colon
+        key = line[0, colon].strip.downcase
+        value = line[colon + 1, line.length - colon - 1].strip
+        if key == "content-disposition"
+          name = Request.disposition_param(value, "name")
+          filename = Request.disposition_param(value, "filename")
+        elsif key == "content-type"
+          type = value
+        end
+      end
+      return unless name
+      if filename.nil?
+        fields[name] = data.force_encoding(Encoding::UTF_8)
+      elsif !filename.empty?
+        files[name] = Upload.new(name, filename, type, data)
+      end
+    end
+
+    # The boundary parameter of a multipart Content-Type, unquoted, or "".
+    def self.boundary(type)
+      at = type.downcase.index("boundary=")
+      return "" unless at
+      value = type[at + 9, type.length - at - 9]
+      semi = value.index(";")
+      value = value[0, semi] if semi
+      value = value.strip
+      value = value[1, value.length - 2] if value.length >= 2 && value.start_with?("\"") && value.end_with?("\"")
+      value
+    end
+
+    # A quoted or bare parameter of a Content-Disposition value: name="clip" -> "clip".
+    # Only the base name of a filename is kept (browsers once sent full paths).
+    def self.disposition_param(value, key)
+      value.split(";").each do |part|
+        part = part.strip
+        next unless part.start_with?("#{key}=")
+        found = part[key.length + 1, part.length - key.length - 1]
+        found = found[1, found.length - 2] if found.length >= 2 && found.start_with?("\"") && found.end_with?("\"")
+        if key == "filename"
+          cut = [found.rindex("/") || -1, found.rindex("\\") || -1].max
+          found = found[cut + 1, found.length - cut - 1] if cut >= 0
+        end
+        return found
+      end
+      nil
     end
 
     def parse_cookies(line)
@@ -790,6 +911,9 @@ end
     def cookies = CURRENT.req.cookies
     def query = CURRENT.req.query
     def form = CURRENT.req.form
+    # A file from a multipart form (Road::Upload: filename, content_type, data, save), or nil.
+    def upload(name) = CURRENT.req.uploads[name]
+    def uploads = CURRENT.req.uploads
     def body = CURRENT.req.body
     def header(name) = CURRENT.req.header(name)
     def path = CURRENT.req.path

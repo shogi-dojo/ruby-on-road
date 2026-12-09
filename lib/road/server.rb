@@ -12,7 +12,7 @@
 # where headers is the raw header block. Road apps pass App.handler, their router.
 #
 # Limits for a public box: a head over MAX_HEAD bytes gets 431, a body over
-# MAX_BODY bytes gets 413, and a connection idle for IDLE_TIMEOUT seconds is
+# MAX_BODY bytes (64 KiB; the MAX_BODY env var raises it, e.g. for uploads) gets 413, and a connection idle for IDLE_TIMEOUT seconds is
 # closed. SIGTERM exits 0 after stopping the workers.
 require "socket"
 require_relative "transport"
@@ -37,18 +37,20 @@ class Road
       headers.match?(CONNECTION_CLOSE)
     end
 
-    # Builds a server from BIND, PORT and WORKERS in ENV.
+    # Builds a server from BIND, PORT, WORKERS, IDLE_TIMEOUT and MAX_BODY in ENV.
     def self.from_env(handler)
       new(handler, ENV.fetch("BIND", "127.0.0.1"), ENV.fetch("PORT", "4592").to_i,
-          ENV.fetch("WORKERS", "1").to_i, ENV.fetch("IDLE_TIMEOUT", "10").to_f)
+          ENV.fetch("WORKERS", "1").to_i, ENV.fetch("IDLE_TIMEOUT", "10").to_f,
+          ENV.fetch("MAX_BODY", MAX_BODY.to_s).to_i)
     end
 
-    def initialize(handler, host, port, workers, idle_timeout = 10.0)
+    def initialize(handler, host, port, workers, idle_timeout = 10.0, max_body = MAX_BODY)
       @handler = handler
       @host = host
       @port = port
       @workers = workers
       @idle_timeout = idle_timeout
+      @max_body = max_body
     end
 
     # Serves every complete request (head plus Content-Length body) in buf, appending
@@ -65,7 +67,7 @@ class Road
         headers = buf.byteslice(line_end + 2, head_end - line_end - 2) || ""
         length = Server.content_length(headers)
         return reject(out, BAD_REQUEST) if length.negative?
-        return reject(out, BODY_TOO_LARGE) if length > MAX_BODY
+        return reject(out, BODY_TOO_LARGE) if length > @max_body
 
         body_start = head_end + 4
         return buf if buf.bytesize < body_start + length

@@ -113,7 +113,8 @@ Unknown paths answer 404. A known path with another method answers 405 with `All
 | Helper | Returns |
 | --- | --- |
 | `params` | Path captures, then urlencoded form fields, then query fields, merged into one `Hash[String, String]`; path wins |
-| `query`, `form` | Query string and urlencoded body, parsed on first use |
+| `query`, `form` | Query string, and the urlencoded body or a multipart body's text fields, parsed on first use |
+| `upload(name)`, `uploads` | Files of a `multipart/form-data` body as `Road::Upload` (`filename`, `content_type`, `data`, `size`, `save(path)`), or nil. The bytes are in memory: the native server caps bodies at `MAX_BODY` (64 KiB unless the env var raises it). Bracketed keys stay flat (`params["players[0][id]"]`). Probe: `probes/api/multipart.rb` |
 | `json_body` | `JSON.parse` of the body; malformed JSON halts with 400 |
 | `body` | Raw body String |
 | `header(name)` | Request header, case-insensitive, or nil |
@@ -178,7 +179,7 @@ on Spinel, and the table says what Road does instead.
 | Redirect | halts | halts | **must** | |
 | `halt` | `throw :halt` | `r.halt` | **must** | Exception, not `throw` |
 | Cookies | `request.cookies`, `response.set_cookie` | `cookies` plugin | **must** | |
-| Multipart / file uploads | yes | yes | should | Needs a multipart parser; the server already caps bodies |
+| Multipart / file uploads | yes | yes | **must** (done) | `upload(name)`; raise `MAX_BODY` for photos. Nested `a[b]` keys: later |
 | `send_file`, attachment | yes | `sinatra_helpers` | should | |
 | Client IP, `X-Forwarded-For`, host | yes | `r.ip`, `r.host` | **must** (`ip`, `host`) | From proxy headers natively (the server does not see the peer); `ssl?`: later |
 | Content negotiation (`provides`, `Accept`) | yes | `type_routing` | later | |

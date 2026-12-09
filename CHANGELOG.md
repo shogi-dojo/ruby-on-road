@@ -21,6 +21,8 @@ receiver (`get "/posts/:id" do |id| html ... end`); see [docs/road-api.md](docs/
 - Roda `json` semantics: a route, `not_found` or `error` block returning a Hash or Array
   answers it as JSON, and `halt 404, {error: "..."}` takes a Hash or Array body.
 - `host` and `ip` (Rack's `request.ip` rules over `X-Forwarded-For` / `X-Real-IP`).
+- Multipart form uploads: `upload(name)` / `uploads` give `Road::Upload`; text fields join
+  `form` and `params`. `Road::Server` takes `MAX_BODY` from the environment.
 - `bin/road-build ENTRY -o OUT`: one app, one native executable, with the pinned Spinel checked.
   App entries take `migrate` or `serve`; the board's unit migrates in `ExecStartPre`.
   [docs/deploy-many-apps.md](docs/deploy-many-apps.md): one binary, unit, port and SQLite per app, with RSS.
