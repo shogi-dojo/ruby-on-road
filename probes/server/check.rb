@@ -3,15 +3,21 @@
 #
 #   ruby probes/server/check.rb ruby probes/server/app.rb
 #   ruby probes/server/check.rb build/server-app
+require "digest"
+require "fileutils"
 require "socket"
 
 PORT = 4600 + rand(300)
-ENV_VARS = {"PORT" => PORT.to_s, "IDLE_TIMEOUT" => "1"}.freeze
+# Uploads spool to TMP_DIR past 4 KiB and are saved in SAVE_DIR; both are emptied first.
+TMP_DIR = File.expand_path("../../build/server-tmp", __dir__)
+SAVE_DIR = File.expand_path("../../build/server-saved", __dir__)
+ENV_VARS = {"PORT" => PORT.to_s, "IDLE_TIMEOUT" => "1", "SPOOL_AT" => "4096",
+            "TMPDIR" => TMP_DIR, "SAVE_DIR" => SAVE_DIR}.freeze
 
 def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-def start(command, workers)
-  pid = Process.spawn(ENV_VARS.merge("WORKERS" => workers.to_s), *command, out: File::NULL, err: File::NULL)
+def start(command, workers, env = {})
+  pid = Process.spawn(ENV_VARS.merge("WORKERS" => workers.to_s).merge(env), *command, out: File::NULL, err: File::NULL)
   deadline = now + 10
   begin
     TCPSocket.new("127.0.0.1", PORT).close
@@ -44,6 +50,7 @@ def status_lines(out) = out.scan(%r{HTTP/1\.1 \d{3}[^\r]*}).join(", ")
 def check(label, value) = puts("#{label}: #{value}")
 
 def run_checks(command)
+  [TMP_DIR, SAVE_DIR].each { |dir| FileUtils.rm_rf(dir) && FileUtils.mkdir_p(dir) }
   pid = start(command, 1)
   get = "GET /hello/Ada HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
   out, = exchange(get)
@@ -67,6 +74,47 @@ def run_checks(command)
   pid = start(command, 2)
   check "killed worker", replaced_worker(pid)
   stop(pid, "sigterm with 2 workers")
+  big_files(command)
+end
+
+# A multipart upload: one note field and one file of size pseudo-random bytes.
+def multipart(name, size)
+  data = Random.new(size).bytes(size)
+  boundary = "RoadProbe#{size}"
+  body = "--#{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nbig one\r\n" \
+         "--#{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"#{name}\"\r\n" \
+         "Content-Type: application/octet-stream\r\n\r\n".b + data + "\r\n--#{boundary}--\r\n".b
+  head = "POST /upload HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=#{boundary}\r\n" \
+         "Content-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n"
+  [head.b + body, data]
+end
+
+def response_body(out) = out.split("\r\n\r\n".b, 2)[1].to_s
+
+# Bodies over SPOOL_AT go to a temporary file as they arrive, multipart files to their
+# own, and send_file streams from disk; no temporary file outlives its request.
+def big_files(command)
+  pid = start(command, 1, "MAX_BODY" => (8 * 1024 * 1024).to_s)
+  [["small.bin", 1000], ["spooled.bin", 40_000], ["three-mb.bin", 3 * 1024 * 1024]].each do |name, size|
+    request, data = multipart(name, size)
+    out, = exchange(request, timeout: 20, chunks: 64)
+    sum = 0
+    data.each_byte { |b| sum = (sum + b) % 4294967296 }
+    check "upload #{name}", "#{status_lines(out)} | #{response_body(out)} | expected sum=#{sum}"
+    out, = exchange("GET /files/#{name} HTTP/1.1\r\nConnection: close\r\n\r\n", timeout: 20)
+    got = response_body(out)
+    check "download #{name}", "#{status_lines(out)} | #{got.bytesize} bytes same=#{Digest::SHA256.digest(got) == Digest::SHA256.digest(data)}"
+  end
+  out, = exchange("HEAD /files/three-mb.bin HTTP/1.1\r\nConnection: close\r\n\r\n")
+  check "head of a streamed file", "#{status_lines(out)} | #{out[/content-length: \d+/]} | body=#{response_body(out).bytesize}"
+  request, = multipart("cut.bin", 200_000)
+  exchange(request.byteslice(0, 100_000), timeout: 1)
+  sleep 1.5 # the idle sweep closes the half-sent upload
+  pipelined = "GET /files/small.bin HTTP/1.1\r\n\r\nGET /hello/after HTTP/1.1\r\nConnection: close\r\n\r\n"
+  out, = exchange(pipelined)
+  check "file then pipelined request", "#{status_lines(out)} | ends=#{out.end_with?("Hello, after!")}"
+  check "temporary files left", Dir.children(TMP_DIR).size
+  stop(pid, "sigterm after big files")
 end
 
 # Kills one of the parent's two workers and checks that the parent starts another.

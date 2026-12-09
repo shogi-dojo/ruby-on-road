@@ -114,7 +114,8 @@ Unknown paths answer 404. A known path with another method answers 405 with `All
 | --- | --- |
 | `params` | Path captures, then urlencoded form fields, then query fields, merged into one `Hash[String, String]`; path wins |
 | `query`, `form` | Query string, and the urlencoded body or a multipart body's text fields, parsed on first use |
-| `upload(name)`, `uploads` | Files of a `multipart/form-data` body as `Road::Upload` (`filename`, `content_type`, `data`, `size`, `save(path)`), or nil. The bytes are in memory: the native server caps bodies at `MAX_BODY` (64 KiB unless the env var raises it). Bracketed keys stay flat (`params["players[0][id]"]`). Probe: `probes/api/multipart.rb` |
+| `upload(name)`, `uploads` | Files of a `multipart/form-data` body as `Road::Upload` (`filename`, `content_type`, `size`, `path`, `data`, `save_as(dest)`), or nil. Big files never sit in memory: a body over `SPOOL_AT` (1 MiB) is spooled to an owner-only temp file as it arrives, the multipart scanner reads it a chunk at a time, and each file part goes to its own temp file (`path`). `save_as(dest)` moves it there (mode 0644); unsaved temp files are removed after the response. `data` reads the whole file, so use `path` or `save_as` for big ones. The native server refuses bodies over `MAX_BODY` (64 KiB unless the env var raises it). Bracketed keys stay flat (`params["players[0][id]"]`). Probes: `probes/api/multipart.rb`, `probes/server/check.rb`; peak RSS: `bin/membench` |
+| `req.body_path` | The file holding a spooled body, or nil |
 | `json_body` | `JSON.parse` of the body; malformed JSON halts with 400 |
 | `body` | Raw body String |
 | `header(name)` | Request header, case-insensitive, or nil |
@@ -180,7 +181,7 @@ on Spinel, and the table says what Road does instead.
 | `halt` | `throw :halt` | `r.halt` | **must** | Exception, not `throw` |
 | Cookies | `request.cookies`, `response.set_cookie` | `cookies` plugin | **must** | |
 | Multipart / file uploads | yes | yes | **must** (done) | `upload(name)`; raise `MAX_BODY` for photos. Nested `a[b]` keys: later |
-| `send_file`, attachment | yes | `sinatra_helpers` | should | |
+| `send_file`, attachment | yes | `send_file` plugin | **must** (done) | `send_file(dir, name, cache_control)` streams a file under dir from disk (type from the extension); `res.send_path(type, path)` for an explicit type. Attachment disposition: `set_header "content-disposition", ...` |
 | Client IP, `X-Forwarded-For`, host | yes | `r.ip`, `r.host` | **must** (`ip`, `host`) | From proxy headers natively (the server does not see the peer); `ssl?`: later |
 | Content negotiation (`provides`, `Accept`) | yes | `type_routing` | later | |
 | ETag / Last-Modified / caching helpers | yes | `caching` | later | |
@@ -203,7 +204,7 @@ on Spinel, and the table says what Road does instead.
 | Signed cookie sessions | `enable :sessions` | `sessions` plugin | **should** (done) | `require_relative ".../lib/road/session"`, then `sessions secret: ENV.fetch("SESSION_SECRET")` (32 bytes or more; `cookie:`, `max_age:`, `secure:`). `session` is a Hash of String keys and values in one cookie, base64url(JSON) signed with HMAC-SHA256, written only when it changed. Spinel master's own `openssl` and `securerandom` packages link the system libcrypto natively, with no threaded runtime; apps that skip the file link no crypto. Probe: `probes/api/session.rb` |
 | CSRF protection | rack-protection | `route_csrf` | **should** (done) | `csrf_protection` makes POST, PUT, PATCH and DELETE carry the session's token (`csrf_tag` in forms, or an `X-CSRF-Token` header), else 403 |
 | Flash messages | sinatra-flash | `flash` | later | After sessions |
-| Static files from `public/` | yes | `public` plugin | **should** (done) | `static "/assets", "public"` (`cache_control:` defaults to an hour) serves regular files with a Content-Type from the extension; `..`, `.`, empty segments and dotfiles are 404s. Files are read per request; in production a proxy or CDN usually serves them. Probe: `probes/api/static.rb` |
+| Static files from `public/` | yes | `public` plugin | **should** (done) | `static "/assets", "public"` (`cache_control:` defaults to an hour) serves regular files with a Content-Type from the extension; `..`, `.`, empty segments and dotfiles are 404s. Files are streamed from disk per request; in production a proxy or CDN usually serves them. Probe: `probes/api/static.rb` |
 | Templates | ERB/Haml via Tilt | `render` via Tilt | **should** (done, precompiled) | Tilt evaluates templates at run time with `binding`, which Spinel refuses. `bin/road-views views` compiles `views/**/*.erb` into `views.rb`, one method of `Views` per template, keyword locals declared Rails-style (`<%# locals: (post:) %>`). `<%= %>` escapes, `<%== %>` is raw (partials), `<%= yield %>` takes the layout's block: `html Views.layout(title: t) { Views.show(post: post) }`. `bin/probe` fails when a generated file is stale. Probe: `probes/views`; the board uses it |
 | Layouts | yes | yes | should | With precompiled templates |
 | Escaping | `Rack::Utils.escape_html` | `h` plugin | **must** (done) | `Road.h` |

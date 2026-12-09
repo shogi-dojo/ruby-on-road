@@ -38,6 +38,11 @@ Apps need `bin/server.rb migrate` before `serve` (the board unit runs it in `Exe
 - `host` and `ip` (Rack's `request.ip` rules over `X-Forwarded-For` / `X-Real-IP`).
 - Multipart form uploads: `upload(name)` / `uploads` give `Road::Upload`; text fields join
   `form` and `params`.
+- Big files stay off the heap: bodies over `SPOOL_AT` (1 MiB) spool to owner-only temp
+  files as they arrive, multipart files stream into their own temp files (`Upload#path`,
+  `save_as` moves them), `send_file` streams from disk (Rack: a `FileBody` with `to_path`),
+  and garbage is collected every 32 MB moved. `bin/membench` checks the peak RSS of a big
+  upload and download against a ceiling.
 - Static files: `static "/assets", "public"`.
 - Precompiled ERB views: `bin/road-views` turns `views/**/*.erb` into one Ruby module of
   view methods; the board example uses it, with `:id(int)` routes.

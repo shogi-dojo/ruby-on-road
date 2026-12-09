@@ -21,6 +21,7 @@ class Road
     def initialize
       @server = nil
       @ios = {}
+      @rbuf = String.new(capacity: 16384, encoding: Encoding::BINARY)
     end
 
     def listen(server)
@@ -40,8 +41,10 @@ class Road
       sock.fileno
     end
 
+    # Reads into one reused String, so a big upload does not allocate one per read; the
+    # server copies whatever it keeps past the next read (Server#event_loop).
     def read(fd)
-      @ios[fd].read_nonblock(16384, exception: false).then { |r| r == :wait_readable ? "" : r }
+      @ios[fd].read_nonblock(16384, @rbuf, exception: false).then { |r| r == :wait_readable ? "" : r }
     rescue SystemCallError, IOError
       nil
     end

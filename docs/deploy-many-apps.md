@@ -84,6 +84,11 @@ Per app:
   app whose CPU use shows it needs more.
 - **Logs**: `log_requests` prints one `GET /path 200 0.215ms` line per request to stdout,
   which journald (or podman) keeps per unit.
+- **Uploads**: the server refuses bodies over `MAX_BODY` (64 KiB), so raise it per app
+  (`Environment=MAX_BODY=10485760` for 10 MB photos, matching nginx's
+  `client_max_body_size`). Bodies over `SPOOL_AT` (1 MiB) go to owner-only temp files in
+  `TMPDIR` (systemd: `PrivateTmp=yes`), and `send_file` streams from disk, so a 1 GB
+  upload and download peaks at 42 MB natively (`bin/membench`).
 - **Headers and CORS**: `default_headers` and `cors` in the app class replace Roda's
   `default_headers` plugin and rack-cors.
 

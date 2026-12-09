@@ -13,7 +13,7 @@ class UploadApp < Road
       bytes = []
       image.data.each_byte { |b| bytes << b.to_s }
       parts << "image=#{image.filename}|#{image.content_type}|#{image.size}|#{bytes.join(" ")}"
-      saved = image.save("build/multipart-upload.bin")
+      saved = image.save_as("build/multipart-upload.bin")
       parts << "saved=#{File.binread(saved).bytesize}"
     end
     parts << "clip=#{clip ? clip.filename : "none"}"
