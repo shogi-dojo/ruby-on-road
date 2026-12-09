@@ -10,6 +10,10 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Changed
+
+- The development Gemfile takes spin-off from its `v0.2.0` tag instead of a branch.
+
 ## [0.2.0] - 2026-12-09
 
 The app API (milestone M2 groundwork) and the Roda features the games backend needs.

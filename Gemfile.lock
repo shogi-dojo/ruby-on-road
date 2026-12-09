@@ -1,7 +1,7 @@
 GIT
   remote: https://github.com/shogi-dojo/spinoff.git
-  revision: e6edb44b28a1bf47b7020a97270aeb2fc236b5f0
-  branch: feat/sequel-parity
+  revision: de1aa52878a78e96c44f33908e75b0fa241d904f
+  tag: v0.2.0
   specs:
     spin-off (0.2.0)
       sqlite3 (>= 2.0)
