@@ -852,7 +852,7 @@ end
       @after = []
       @not_found = [] # the last one registered is used
       @error = []
-      @store = nil # a SessionStore, set by sessions
+      @store = NO_SESSIONS # replaced by sessions
       @file_to_send = nil
       @default_headers = {} # lowercase name => value, set on every response first
       @log_requests = false
@@ -930,7 +930,7 @@ end
       node = find(req.path, values)
       handle(node, route_for(node, req.method), req, res, values)
       protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
-      protect(req, res) { store.save(ctx) } if store && ctx.session && res.status < 500
+      protect(req, res) { store.save(ctx) } if ctx.session && res.status < 500
       log(req, res, start) if @log_requests
       res
     end
@@ -1062,10 +1062,16 @@ end
   # without sessions links no crypto; lib/road/session.rb has the signed-cookie store.
   # load returns the session Hash (String keys and values) for the request in flight
   # and save writes it back into the response.
+  #
+  # This base class is the store of an app without sessions: session raises. The store
+  # is never nil, because Spinel binds a call on a nil-only receiver to any method of
+  # that name in the program (store.load once became OpenSSL::X509::Certificate.load).
   class SessionStore
-    def load(ctx) = {}
+    def load(ctx) = raise(ArgumentError, "sessions are off: call sessions(secret: ...) in the app")
     def save(ctx) = nil
   end
+
+  NO_SESSIONS = SessionStore.new
 
   # The request in flight and its response. A Road process serves one request at a
   # time (each native worker is a single-threaded event loop), so one context per
@@ -1076,7 +1082,7 @@ end
     def initialize
       @req = Request.new
       @res = Response.new
-      @store = nil
+      @store = NO_SESSIONS
       @session = nil
       @session_json = ""
     end
@@ -1204,9 +1210,7 @@ end
       ctx = CURRENT
       current = ctx.session
       return current if current
-      store = ctx.store
-      raise ArgumentError, "sessions are off: call sessions(secret: ...) in the app" unless store
-      ctx.session = store.load(ctx)
+      ctx.session = ctx.store.load(ctx)
     end
 
     def request_method = CURRENT.req.method

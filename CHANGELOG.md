@@ -10,9 +10,18 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-09
+
 ### Changed
 
 - The development Gemfile takes spin-off from its `v0.2.0` tag instead of a branch.
+
+### Fixed
+
+- An app that uses `openssl` without `sessions` compiles natively. The session store was
+  nil without sessions, and Spinel bound `store.load` on it to `OpenSSL::X509::Certificate.load`;
+  it is now always a store, the no-op `SessionStore` until `sessions` replaces it. Probe:
+  `probes/api/openssl_no_sessions.rb`.
 
 ## [0.2.0] - 2026-12-09
 
@@ -88,6 +97,7 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
 - Verified on Spinel `300660eb1`.
 
-[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/shogi-dojo/ruby-on-road/releases/tag/v0.1.0
