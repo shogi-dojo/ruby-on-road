@@ -181,6 +181,34 @@ Three changes, each measured on the box:
 
 **Still open.** The board's cgroup (process plus kernel socket buffers and page cache) peaked at 272 MiB at 20,000 VUs and met its 256 MB cap 23,000 times, although the process itself peaked at 82 MB. `/` and `/api` are now limited by CPU in rendering and SQLite. The CRuby comparison on the box and `WORKERS=2` have not run yet.
 
+## VPS findings (2026-12-08)
+
+Same box and load generator as above, Road at `8eb00fb` (Spinel `300660eb1`), `WORKERS=1`.
+
+**Users scenario (k6, climb 60 s, hold 60 s, steps 8k, 12k, 16k, 20k).** Every step passes, with no failed requests, no TCP listen drops, no OOM kills, a 57 MB worker and a WAL that stays near 4 MB:
+
+| Users | req/s | p95 | Server CPU avg / p95 | k6 host CPU avg / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 8,000 | 4,656 | 0.7 ms | 29% / 34% | 26% / 30% |
+| 12,000 | 6,980 | 1.8 ms | 40% / 46% | 40% / 71% |
+| 16,000 | 9,237 | 64 ms | 54% / 60% | 50% / 72% |
+| 20,000 | 10,869 | 453 ms | 61% / 70% | 63% / 96% |
+
+At 20,000 users the 4-vCPU k6 host, not the server, sets the latency. The Dec 2 run of the same sequence failed at 16,000 users (p95 860–980 ms at 60% CPU). That did not reproduce in two runs, so its cause is unknown. Moving WAL checkpoints into a background process made no difference at 12,000 or 16,000 users.
+
+**Ceiling (wrk 4.1 from the same 4-vCPU host, 30 s per step).** The users scenario's request mix with no think time: `/`, `/posts/:id` and `/api/posts/:id` about a third each, plus 3% `POST /posts`. wrk is a C client, so it used about 20% of the load generator while the server's CPU sat at 99–100%:
+
+| Open connections | req/s | p50 | p99 | Timeouts |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 24,355 | 40 ms | 59 ms | 0 |
+| 5,000 | 23,357 | 211 ms | 289 ms | 0 |
+| 10,000 | 22,500 | 433 ms | 1.04 s | 0 |
+| 20,000 | 21,543 | 711 ms | 2.59 s | 2,366 (0.36%) |
+
+So one vCPU serves about 22,000–24,000 mixed requests a second. Throughput drops only about 12% from 1,000 to 20,000 open connections. Latency in a closed-loop run is connections divided by throughput, so these rows give the capacity, and the k6 table gives the latency that real users see. The script is `examples/board/load/wrk-mix.lua` (`wrk -t4 -c1000 -d30s --latency -s wrk-mix.lua http://BOX:18080`).
+
+Both boxes were deleted after this run, without a new snapshot. To run again, use `bin/board-vps up`, `bin/board-deploy --install-deps --bind 0.0.0.0` and `bin/board-vps loadgen-up`.
+
 ## Optimizations to try after the first run
 
 Make one change at a time, rerun the same scenario, and record the delta:
