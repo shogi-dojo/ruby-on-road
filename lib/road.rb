@@ -61,6 +61,14 @@ class Road
   end
 
   # Escapes & < > " ' for HTML text and attribute values.
+# A path segment a :name(int) parameter accepts: 1 to 18 ASCII digits, so the value
+# fits a 64-bit Integer on both runtimes.
+def self.digits?(str)
+  return false if str.empty? || str.length > 18
+  str.each_byte { |b| return false if b < 48 || b > 57 }
+  true
+end
+
   def self.h(value)
     str = value.to_s
     str.match?(HTML_SPECIAL) ? str.gsub(HTML_SPECIAL, HTML_ESCAPES) : str
@@ -297,7 +305,8 @@ class Road
   end
 
   # A before or after block, for every path or for those under a prefix. A prefix
-  # segment ":name" matches any one segment ("/posts/:id/comments").
+  # segment ":name" matches any one segment ("/posts/:id/comments"), ":name(int)" only
+  # digits.
   class Filter
     def initialize(prefix, action)
       @prefix = prefix.delete_suffix("/")
@@ -325,7 +334,10 @@ class Road
       return false if parts.length < segments.length
       segments.each_with_index do |segment, i|
         part = parts[i]
-        ok = segment.start_with?(":") ? !part.empty? : segment == part
+        ok = if !segment.start_with?(":") then segment == part
+             elsif segment.end_with?("(int)") then Road.digits?(part)
+             else !part.empty?
+             end
         return false unless ok
       end
       true
@@ -337,27 +349,32 @@ class Road
   class Route
     attr_reader :method, :pattern, :param_names, :action
 
-    def initialize(method, pattern, param_names, action)
+    def initialize(method, pattern, param_names, action, ints = [])
       @method = method
       @pattern = pattern
       @param_names = param_names
       @action = action
+      @ints = ints # positions of :name(int) values, passed to the block as Integers
     end
 
     def call(req, values)
       req.route_params(@param_names, values)
-      @action.call(*values)
+      return @action.call(*values) if @ints.empty?
+      args = values.dup # params keeps the matched Strings
+      @ints.each { |i| args[i] = args[i].to_i }
+      @action.call(*args)
     end
   end
 
   class Node
     attr_reader :children, :routes
-    attr_accessor :param_child, :splat_child
+    attr_accessor :param_child, :int_child, :splat_child
 
     def initialize
       @children = {}
       @routes = {}
       @param_child = nil
+      @int_child = nil
       @splat_child = nil
     end
 
@@ -392,8 +409,13 @@ class Road
       segments = pattern.delete_prefix("/").split("/", -1)
       segments = [] if pattern == "/" || pattern.empty?
       names = []
+      ints = []
       node = segments.each_with_index.reduce(@root) do |parent, (segment, i)|
-        if segment.start_with?(":") && segment.length > 1
+        if segment.start_with?(":") && segment.end_with?("(int)") && segment.length > 6
+          ints << names.length
+          names << segment[1...-5]
+          parent.int_child ||= Node.new
+        elsif segment.start_with?(":") && segment.length > 1
           names << segment[1..]
           parent.param_child ||= Node.new
         elsif segment.start_with?("*") && segment.length > 1
@@ -404,7 +426,7 @@ class Road
           parent.child(segment)
         end
       end
-      route = Route.new(method, pattern, names, action)
+      route = Route.new(method, pattern, names, action, ints)
       @table << route
       node.routes[method] = route
     end
@@ -503,13 +525,19 @@ class Road
       match(@root, segments, 0, values)
     end
 
-    # Static first, then :param, then *splat; a branch that dead-ends gives its
-    # captured values back and the next kind is tried.
+    # Static first, then :name(int) for digits, then :param, then *splat; a branch
+    # that dead-ends gives its captured values back and the next kind is tried.
     def match(node, segments, i, values)
       return (node.routes? ? node : nil) if i == segments.length
       segment = segments[i]
       if (static = node.children[segment]) && (found = match(static, segments, i + 1, values))
         return found
+      end
+      if node.int_child && Road.digits?(segment)
+        values << segment
+        found = match(node.int_child, segments, i + 1, values)
+        return found if found
+        values.pop
       end
       if node.param_child && !segment.empty?
         values << segment

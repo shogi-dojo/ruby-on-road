@@ -95,7 +95,7 @@ The rules that follow from this:
 
 | API | Meaning |
 | --- | --- |
-| `get/post/put/patch/delete/options/head pattern do \|*captures\| ... end` | A route. Segments: literal, `:name`, trailing `*rest`. Static beats `:param` beats `*splat`, with backtracking |
+| `get/post/put/patch/delete/options/head pattern do \|*captures\| ... end` | A route. Segments: literal, `:name`, `:name(int)`, trailing `*rest`. Static beats `:name(int)` beats `:param` beats `*splat`, with backtracking. `:name(int)` matches 1 to 18 ASCII digits (a 64-bit Integer on both runtimes) and passes the block an Integer; `params` keeps the matched String; a filter prefix with `:name(int)` also only covers digits |
 | `on "/prefix" do ... end` | Nesting, resolved at boot. Inside, patterns are relative (`get ":id"`, `post do`), filters are scoped to the prefix. Nests to any depth |
 | `mount "/prefix", OtherApp` | Copies another Road class's routes and filters under a prefix at boot |
 | `before(prefix = nil) { }`, `after(prefix = nil) { }` | Filters, in declaration order, for every request under the prefix (all requests without one), including 404s. A prefix segment `:name` matches any one segment |
@@ -153,7 +153,7 @@ on Spinel, and the table says what Road does instead.
 | Mount sub-apps | `use`/`map` | `r.run App` | **must** (`mount`) | Routes and filters copied at boot; the mounted app's `not_found`/`error` handlers are not used |
 | HEAD from GET | yes | `head` plugin | **must** (done) | |
 | 404 / 405 + Allow | 404 only | `not_allowed` plugin | **must** (done) | |
-| Typed constraints (`Integer`, regex) | regex, `mustermann` | `Integer` matcher | **should** | Planned as typed segments, `:id(int)`, checked in the tree so a non-number falls through to 404. Arbitrary regexps per segment: later |
+| Typed constraints (`Integer`, regex) | regex, `mustermann` | `Integer` matcher | **should** (done) | `get "/items/:id(int)" do \|id\|` gets an Integer; a non-number tries the next route and ends in 404. Probe: `probes/api/typed.rb`. Arbitrary regexps per segment: later |
 | Optional segments, `.format` | yes | yes | later | |
 | Regexp routes | yes | yes | never | Patterns are segment literals so the router stays a precomputed tree; use `*rest` and parse |
 | `pass` to the next route | yes | — | later | |
