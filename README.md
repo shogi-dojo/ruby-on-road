@@ -56,9 +56,20 @@ The board PoC is the worked example:
     BOARD_DB=build/board/board.sqlite3 PORT=8080 build/board/server
     curl -i http://127.0.0.1:8080/api/posts/1
 
-## Versioning
+## Versioning and releases
 
-Road follows [Semantic Versioning](https://semver.org). `Road::VERSION` in [lib/road/version.rb](lib/road/version.rb) is the current version, and [CHANGELOG.md](CHANGELOG.md) records each release. To release, move the Unreleased entries under a new version heading, bump `Road::VERSION` to match, and tag the commit `vX.Y.Z`.
+Road follows [Semantic Versioning](https://semver.org). `Road::VERSION` in
+[lib/road/version.rb](lib/road/version.rb) is the current version, [CHANGELOG.md](CHANGELOG.md)
+records each release, and each release is a `vX.Y.Z` tag. Before 1.0.0 a breaking change
+bumps MINOR (0.2.0 -> 0.3.0) and anything else PATCH; from 1.0.0 breaking changes bump MAJOR.
+
+- Every PR adds its lines under `## [Unreleased]`.
+- To release, on a branch: `bin/release 0.3.0`. It moves Unreleased under `## [0.3.0] - date`,
+  bumps `Road::VERSION`, updates the compare links and commits `chore: Release 0.3.0`.
+- After that PR merges, on main: `bin/release --tag` tags `v0.3.0` and pushes the tag.
+- `bin/probe` fails its `meta/version` check when `Road::VERSION` is not the newest release
+  in CHANGELOG.md.
+- Apps depend on a tag, never on main: `git submodule add` then `git -C vendor/road checkout v0.2.0`.
 
 ## Requirements
 

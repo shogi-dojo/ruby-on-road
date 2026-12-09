@@ -1,0 +1,61 @@
+#!/usr/bin/env ruby
+# Cuts a Road release, so versions move with the changes instead of piling up on one.
+#
+#   bin/release 0.3.0     # on a release branch: Unreleased -> [0.3.0] - today, bumps
+#                         # Road::VERSION, adds the compare links and commits
+#   bin/release --tag     # on main after the release PR merged: tags vVERSION and pushes it
+#
+# Semver: MAJOR.MINOR.PATCH. Before 1.0.0, a breaking change bumps MINOR; after it, MAJOR.
+require "date"
+require "pathname"
+
+ROOT = Pathname(__dir__).parent.expand_path
+VERSION_FILE = ROOT / "lib/road/version.rb"
+CHANGELOG = ROOT / "CHANGELOG.md"
+REPO = "https://github.com/shogi-dojo/ruby-on-road"
+SEMVER = /\A(\d+)\.(\d+)\.(\d+)\z/
+
+def git(*args) = IO.popen(["git", "-C", ROOT.to_s, *args], err: File::NULL, &:read).to_s.strip
+def current = VERSION_FILE.read[/VERSION = "([^"]+)"/, 1] or abort "no VERSION in #{VERSION_FILE}"
+def parts(version) = version.match(SEMVER)&.captures&.map(&:to_i)
+def clean! = (abort "Commit or stash your changes first" unless git("status", "--porcelain").empty?)
+
+def cut(version)
+  abort "#{version} is not MAJOR.MINOR.PATCH" unless parts(version)
+  abort "#{version} must be above the current #{current}" unless (parts(version) <=> parts(current)) == 1
+  clean!
+  log = CHANGELOG.read
+  head = log.index("## [Unreleased]\n") or abort "CHANGELOG.md has no ## [Unreleased] heading"
+  body_start = head + "## [Unreleased]\n".length
+  next_release = log.index(/^## \[\d/, body_start) || log.index(/^\[Unreleased\]:/, body_start) || log.length
+  notes = log[body_start...next_release].strip
+  abort "Unreleased is empty: nothing to release" if notes.empty?
+  log = "#{log[0...body_start]}\n## [#{version}] - #{Date.today.iso8601}\n\n#{notes}\n\n#{log[next_release..]}"
+  log = log.sub(/^\[Unreleased\]: .*$/, "[Unreleased]: #{REPO}/compare/v#{version}...HEAD\n" \
+                                        "[#{version}]: #{REPO}/compare/v#{current}...v#{version}")
+  CHANGELOG.write(log)
+  VERSION_FILE.write(VERSION_FILE.read.sub(/VERSION = "[^"]+"/, %(VERSION = "#{version}")))
+  system("git", "-C", ROOT.to_s, "commit", "--quiet", "-m", "chore: Release #{version}",
+         VERSION_FILE.to_s, CHANGELOG.to_s) or abort "git commit failed"
+  puts "Released #{version} in a commit. Merge it, then run bin/release --tag on main."
+end
+
+def tag
+  version = current
+  clean!
+  abort "Run --tag on main (you are on #{git("branch", "--show-current")})" unless git("branch", "--show-current") == "main"
+  git("fetch", "--quiet", "origin", "main")
+  abort "main is not at origin/main: pull first" unless git("rev-parse", "HEAD") == git("rev-parse", "origin/main")
+  abort "CHANGELOG.md has no [#{version}] release" unless CHANGELOG.read.include?("## [#{version}] - ")
+  name = "v#{version}"
+  abort "#{name} already exists" unless git("tag", "--list", name).empty?
+  system("git", "-C", ROOT.to_s, "tag", "--annotate", name, "--message", "Road #{version}") or abort "git tag failed"
+  system("git", "-C", ROOT.to_s, "push", "--quiet", "origin", name) or abort "git push failed"
+  puts "Tagged and pushed #{name}"
+end
+
+case ARGV
+in ["--tag"] then tag
+in [version] then cut(version)
+else abort "usage: bin/release X.Y.Z | bin/release --tag"
+end

@@ -140,6 +140,16 @@ def update_edge
   rev
 end
 
+# Road::VERSION must be the newest release in CHANGELOG.md, so a release is never
+# left half done (bin/release does both).
+def version_check
+  version = (ROOT / "lib/road/version.rb").read[/VERSION = "([^"]+)"/, 1].to_s
+  newest = (ROOT / "CHANGELOG.md").read[/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d\d-\d\d$/, 1].to_s
+  ok = version.match?(/\A\d+\.\d+\.\d+\z/) && version == newest
+  {"status" => ok ? "pass" : "failure",
+   "diagnostic" => ok ? "Road::VERSION #{version}" : "Road::VERSION #{version.inspect} but CHANGELOG's newest release is #{newest.inspect}"}
+end
+
 def main
   rev = EDGE ? update_edge : REV
   abort "Set SPINEL_ROOT to a checkout at #{REV}" if capture("git", "-C", SPIN, "rev-parse", "HEAD") != rev
@@ -148,6 +158,7 @@ def main
   matrix = {}
   report = {"platform" => capture("uname", "-srm"), "ruby" => capture("ruby", "-v"), "spinel" => rev,
             "pinned" => REV, "edge" => EDGE, "compiler" => compiler_version, "checks" => matrix}
+  matrix["meta/version"] = version_check
   parity(matrix)
   puts JSON.pretty_generate(report)
   failing = matrix.reject { |_, v| v["status"] == "pass" }.keys
