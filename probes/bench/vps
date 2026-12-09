@@ -38,7 +38,7 @@ setup() {
   srv "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
     libsqlite3-0 libyaml-0-2 libffi8 zlib1g libssl3t64 > /dev/null"
   gen "mkdir -p /opt/bench/src/probes /opt/bench/main"
-  rsync -az --delete -e "ssh ${ssh_opts[*]}" "$root/lib" "$root/bin" "root@$gen_ip:/opt/bench/src/"
+  rsync -az --delete -e "ssh ${ssh_opts[*]}" "$root/lib" "$root/bin" "$root/vendor" "root@$gen_ip:/opt/bench/src/"
   rsync -az -e "ssh ${ssh_opts[*]}" "$root/probes/bench" "root@$gen_ip:/opt/bench/src/probes/"
   if [ -n "$main_tree" ]; then
     rsync -az --delete -e "ssh ${ssh_opts[*]}" "$main_tree/lib" "$main_tree/probes" "root@$gen_ip:/opt/bench/main/"

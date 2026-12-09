@@ -80,8 +80,8 @@ names on it.
 
 [Spinoff](https://github.com/shogi-dojo/spinoff) is a separate MIT gem, influenced by
 Sequel and sharing no code with it: immutable, chainable datasets over its own SQLite
-connection (`Spinoff::SQLite`, the same FFI approach as `Road::SQLite`). Its first
-version is [shogi-dojo/spinoff#1](https://github.com/shogi-dojo/spinoff/pull/1).
+connection (`Spinoff::SQLite`, which Road now uses as `Road::SQLite` through the
+`vendor/spinoff` submodule). Its first version is [shogi-dojo/spinoff#1](https://github.com/shogi-dojo/spinoff/pull/1).
 
 ```ruby
 DB = Spinoff.sqlite("app.sqlite3")

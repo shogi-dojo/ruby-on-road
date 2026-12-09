@@ -66,6 +66,7 @@ Road follows [Semantic Versioning](https://semver.org). `Road::VERSION` in [lib/
 
 ## Verify
 
+    git submodule update --init   # vendor/spinoff: Road::SQLite comes from Spinoff
     bundle install
     SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
 

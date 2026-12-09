@@ -78,7 +78,7 @@ env = Staging.read_env
 Staging.check_target!(env)
 ssh = Staging.ssh(env)
 sync = ["rsync", "-az", "--delete", "-e", ssh[0..-2].join(" "), "--relative",
-        "./lib/", "./examples/board/", "#{ssh[-1]}:/opt/road/src/"]
+        "./lib/", "./vendor/spinoff/lib/", "./examples/board/", "#{ssh[-1]}:/opt/road/src/"]
 
 if opts[:dry_run]
   puts "# guard\n#{ssh.join(" ")} #{env["GUARD"]}"

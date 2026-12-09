@@ -1,0 +1,3 @@
+[submodule "vendor/spinoff"]
+	path = vendor/spinoff
+	url = https://github.com/shogi-dojo/spinoff.git
