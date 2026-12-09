@@ -2,7 +2,8 @@
 
 Can Road apps use Sequel when they are compiled natively? **No, and porting it is not
 worth it.** Road ships its own small Sequel-flavoured layer instead,
-[`spinoff`](../spinoff/README.md), which compiles today and passes the parity probe.
+[Spinoff](https://github.com/shogi-dojo/spinoff) (MIT, its own repository), which compiles
+today and passes its parity probe.
 
 Measured on 2026-12-09 with Sequel 5.110.0, Spinel `300660eb1` (Road's pin) and Spinel
 master `b0c011c47` (`spinel 2026.11.29+4545`), macOS arm64.
@@ -73,15 +74,17 @@ names on it.
 | --- | --- | --- |
 | Full Sequel port | Rewrite of the core and model, plus a fork to maintain; blocked today by a compiler crash | Familiar API, but not Sequel any more |
 | Sequel subset patched in place | Same hotspots: the SQL generator and the DSL are in every query path | Little left of the original code |
-| **Own layer with Sequel's dataset API (spinoff)** | About 280 lines with comments, done | Compiles today, Sequel-shaped, fast |
+| **Own layer with Sequel's dataset API (Spinoff)** | About 280 lines with comments, done | Compiles today, Sequel-shaped, fast |
 
-## Recommendation: spinoff
+## Recommendation: Spinoff
 
-`spinoff/` is a gem in this repository: immutable, chainable datasets over
-`Road::SQLite` (or anything with its interface).
+[Spinoff](https://github.com/shogi-dojo/spinoff) is a separate MIT gem, influenced by
+Sequel and sharing no code with it: immutable, chainable datasets over its own SQLite
+connection (`Spinoff::SQLite`, the same FFI approach as `Road::SQLite`). Its first
+version is [shogi-dojo/spinoff#1](https://github.com/shogi-dojo/spinoff/pull/1).
 
 ```ruby
-DB = Spinoff::Database.new(Road::SQLite.new("app.sqlite3"))
+DB = Spinoff.sqlite("app.sqlite3")
 items = DB[:items]
 items.where(status: "active").exclude(price: nil).order(:name, Spinoff.desc(:price)).limit(10).all
 items.where(id: [1, 2]).update(status: "sold")
@@ -91,8 +94,9 @@ What it has: `where` with a Hash (equality, `IN` for Arrays, `IS NULL` for nil) 
 SQL fragment with binds, `exclude`, `select`, `order` with `Spinoff.desc`, `limit`,
 `offset`, `first`, `all`, `each`, `count`, `get`, `empty?`, `insert`, `update`,
 `delete`, `transaction`, and `sql` for reading. Values are always bound; statements are
-prepared once per SQL text. Rows are Hashes of Integer, Float, String or nil. The parity
-probe (`spinoff/probe.rb`, in `bin/probe`) passes byte for byte on Spinel `300660eb1`.
+prepared once per SQL text. Rows are Hashes of Integer, Float, String or nil. Its parity
+probe (`bin/probe` in that repository) passes byte for byte on Spinel `300660eb1` and
+master `b0c011c47`, and Minitest covers CRuby.
 
 Spinoff is SQL-first, as Sequel's datasets are, and leaves out what needs
 metaprogramming:
@@ -114,4 +118,4 @@ stays available and is what Spinoff compiles down to anyway.
 | Bug | Reproducer | `300660eb1` | master `b0c011c47` | Road's workaround |
 | --- | --- | --- | --- | --- |
 | A string `module_eval` aborts the compiler (Prism `pm_constant_pool_id_to_constant` assertion) instead of being refused | `def c(n) = Object.module_eval("::#{n}")` | Crash | Crash | None needed (Road does not do this). Report upstream |
-| `case x when CONST` never matches when another namespace defines a constant of the same name | `class A; INTEGER = 1; end; module M; INTEGER = 1; def self.v(t) = (case t when INTEGER then :int else :other end); end; M.v(1)` returns `:other` | Miscompiles | Fixed | Spinoff names its constants `COLUMN_INTEGER` etc. Drop that when Road repins past the fix |
+| `case x when CONST` never matches when another namespace defines a constant of the same name | `class A; INTEGER = 1; end; module M; INTEGER = 1; def self.v(t) = (case t when INTEGER then :int else :other end); end; M.v(1)` returns `:other` | Miscompiles | Fixed | Spinoff names its constants `COLUMN_INTEGER` etc. |

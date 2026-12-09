@@ -95,7 +95,7 @@ cpu_of() {
 
 bench_one() {
   local target=$1 route=$2 pid out c0 c1 rss
-  pid=$(srv "cd /tmp && setsid nohup $(command_for "$target") > /tmp/bench-$target.log 2>&1 < /dev/null & echo \$!")
+  pid=$(srv "cd /tmp; setsid nohup $(command_for "$target") > /tmp/bench-$target.log 2>&1 < /dev/null & echo \$!")
   gen "for i in \$(seq 1 300); do curl -sf -o /dev/null http://$srv_ip:$PORT/up && exit 0; sleep 0.1; done; exit 1" ||
     { echo "$target did not start" >&2; srv "kill $pid; tail -5 /tmp/bench-$target.log"; return 1; }
   gen "wrk -t${T:-2} -c${C:-32} -d2s http://$srv_ip:$PORT$route > /dev/null"

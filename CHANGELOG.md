@@ -18,7 +18,7 @@ receiver (`get "/posts/:id" do |id| html ... end`); see [docs/road-api.md](docs/
 - `on "/prefix"` nesting and `mount "/prefix", OtherApp`, resolved at boot.
 - HEAD answers from the GET route without a body; more status texts.
 - `Road::SQLite`: `column_count`, `column_name`, `column_type`, `float`, `bind_float`, `bind_null`.
-- `spinoff/`: Sequel-style datasets over `Road::SQLite` ([docs/sequel-on-spinel.md](docs/sequel-on-spinel.md)).
+- [docs/sequel-on-spinel.md](docs/sequel-on-spinel.md): why Road uses [Spinoff](https://github.com/shogi-dojo/spinoff) instead of Sequel.
 - `probes/bench`: Road against Rails, Sinatra, Hanami and Roda ([docs/benchmarks.md](docs/benchmarks.md)).
 
 ## [0.1.0] - 2026-12-01
