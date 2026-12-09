@@ -46,6 +46,13 @@ class Road
     end
   end
 
+  # Joins a prefix and a pattern: join("/posts", ":id") and join("/posts", "/:id") are
+  # "/posts/:id", join("/posts", "") is "/posts" and join("", "") is "/".
+  def self.join(prefix, pattern)
+    return prefix.empty? ? "/" : prefix if pattern.empty?
+    pattern.start_with?("/") ? "#{prefix}#{pattern}" : "#{prefix}/#{pattern}"
+  end
+
   # Escapes & < > " ' for HTML text and attribute values.
   def self.h(value)
     str = value.to_s
@@ -166,20 +173,22 @@ class Road
       nil
     end
 
-    # Appends the HTTP/1.1 response to out.
-    def write_to(out)
+    # Appends the HTTP/1.1 response to out. A HEAD response keeps its content-length
+    # and sends no body.
+    def write_to(out, head = false)
       out << STATUS_LINES.fetch(@status) { "HTTP/1.1 #{@status} Unknown\r\n" }
       @headers.each { |name, value| out << name << ": " << value << "\r\n" }
       return out << "\r\n" if NO_BODY.include?(@status)
       out << "content-length: " << @body.bytesize.to_s << "\r\n" unless @headers.key?("content-length")
+      return out << "\r\n" if head
       out << "\r\n" << @body
     end
 
-    def to_rack
+    def to_rack(head = false)
       headers = @headers.dup
       return [@status, headers, []] if NO_BODY.include?(@status)
       headers["content-length"] ||= @body.bytesize.to_s
-      [@status, headers, @body.empty? ? [] : [@body]]
+      [@status, headers, head || @body.empty? ? [] : [@body]]
     end
 
     private
@@ -211,28 +220,50 @@ class Road
     end
   end
 
-  # A before or after block, for every path or for those under a prefix.
+  # A before or after block, for every path or for those under a prefix. A prefix
+  # segment ":name" matches any one segment ("/posts/:id/comments").
   class Filter
     def initialize(prefix, action)
       @prefix = prefix.delete_suffix("/")
       @action = action
+      @segments = @prefix.include?("/:") ? @prefix.split("/", -1) : nil
     end
 
     def call(path)
       @action.call if covers?(path)
     end
 
+    # The same filter for an app mounted under base.
+    def under(base) = Filter.new(Road.join(base, @prefix), @action)
+
     def covers?(path)
       return true if @prefix.empty? || path == @prefix
+      return matches?(path.split("/", -1)) if @segments
       path.start_with?(@prefix) && path.getbyte(@prefix.length) == 47 # "/"
+    end
+
+    private
+
+    def matches?(parts)
+      segments = @segments
+      return false if parts.length < segments.length
+      segments.each_with_index do |segment, i|
+        part = parts[i]
+        ok = segment.start_with?(":") ? !part.empty? : segment == part
+        return false unless ok
+      end
+      true
     end
   end
 
-  # An action and the names of the path parameters it receives, in order.
+  # An action and the names of the path parameters it receives, in order. method and
+  # pattern are kept so mount can add the route to another app.
   class Route
-    attr_reader :param_names
+    attr_reader :method, :pattern, :param_names, :action
 
-    def initialize(param_names, action)
+    def initialize(method, pattern, param_names, action)
+      @method = method
+      @pattern = pattern
       @param_names = param_names
       @action = action
     end
@@ -268,10 +299,11 @@ class Road
   end
 
   class Router
-    attr_reader :before, :after, :not_found, :error
+    attr_reader :table, :before, :after, :not_found, :error
 
     def initialize
       @root = Node.new
+      @table = [] # every Route, in the order added
       @req = Request.new
       @res = Response.new
       @before = []
@@ -296,12 +328,14 @@ class Road
           parent.child(segment)
         end
       end
-      node.routes[method] = Route.new(names, action)
+      route = Route.new(method, pattern, names, action)
+      @table << route
+      node.routes[method] = route
     end
 
     # The native entry: one request in, the HTTP response appended to out.
     def serve(method, path, query, head, body, out)
-      dispatch(@req.reset(method, path, query, head, body), @res.reset).write_to(out)
+      dispatch(@req.reset(method, path, query, head, body), @res.reset).write_to(out, method == "HEAD")
     end
 
     # Road::Server's handler interface (lib/road/server.rb); head is the raw header block.
@@ -314,7 +348,7 @@ class Road
     def call(env)
       req = Request.new.reset(env["REQUEST_METHOD"] || "GET", env["PATH_INFO"] || "/",
                               env["QUERY_STRING"] || "", "", nil, env)
-      dispatch(req, Response.new).to_rack
+      dispatch(req, Response.new).to_rack(req.method == "HEAD")
     end
 
     private
@@ -324,7 +358,7 @@ class Road
       CURRENT.res = res
       values = []
       node = find(req.path, values)
-      handle(node, node&.routes&.[](req.method), req, res, values)
+      handle(node, route_for(node, req.method), req, res, values)
       protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
       res
     end
@@ -346,6 +380,14 @@ class Road
       protect(req, res) { missing(res) } if halt.not_found?
     rescue StandardError => e
       failed(req, res, e)
+    end
+
+    # HEAD falls back to the GET route.
+    def route_for(node, method)
+      return nil unless node
+      route = node.routes[method]
+      return route if route || method != "HEAD"
+      node.routes["GET"]
     end
 
     def missing(res)
@@ -429,20 +471,46 @@ class Road
   class << self
     def router = @router ||= Router.new
 
-    # Routes: get "/posts/:id" do |id| ... end
-    def get(pattern, &action) = router.add("GET", pattern, action)
-    def post(pattern, &action) = router.add("POST", pattern, action)
-    def put(pattern, &action) = router.add("PUT", pattern, action)
-    def patch(pattern, &action) = router.add("PATCH", pattern, action)
-    def delete(pattern, &action) = router.add("DELETE", pattern, action)
-    def head(pattern, &action) = router.add("HEAD", pattern, action)
-    def options(pattern, &action) = router.add("OPTIONS", pattern, action)
+    # Routes: get "/posts/:id" do |id| ... end. Inside on, patterns are relative to
+    # its prefix, and an empty pattern is the prefix itself.
+    def get(pattern = "", &action) = router.add("GET", scoped(pattern), action)
+    def post(pattern = "", &action) = router.add("POST", scoped(pattern), action)
+    def put(pattern = "", &action) = router.add("PUT", scoped(pattern), action)
+    def patch(pattern = "", &action) = router.add("PATCH", scoped(pattern), action)
+    def delete(pattern = "", &action) = router.add("DELETE", scoped(pattern), action)
+    def head(pattern = "", &action) = router.add("HEAD", scoped(pattern), action)
+    def options(pattern = "", &action) = router.add("OPTIONS", scoped(pattern), action)
+
+    # Nesting, resolved at boot into plain patterns:
+    #   on "/posts" do
+    #     get do ... end            # GET /posts
+    #     get ":id" do |id| ... end # GET /posts/:id
+    #   end
+    def on(prefix)
+      outer = @prefix || ""
+      @prefix = scoped(prefix).delete_suffix("/")
+      yield
+      @prefix = outer
+      nil
+    end
+
+    # Adds another Road app's routes and filters under prefix. Its not_found and
+    # error handlers are not used: the mounting app's handle every request.
+    def mount(prefix, app)
+      base = scoped(prefix).delete_suffix("/")
+      app.router.table.each do |route|
+        router.add(route.method, Road.join(base, route.pattern == "/" ? "" : route.pattern), route.action)
+      end
+      app.router.before.each { |filter| router.before << filter.under(base) }
+      app.router.after.each { |filter| router.after << filter.under(base) }
+      nil
+    end
 
     # Filters and handlers. before/after run in declaration order for every request
-    # under prefix (all requests without one), 404s included; after runs even when the
-    # route halted or failed. not_found and error: the last one registered is used.
-    def before(prefix = "", &action) = router.before << Filter.new(prefix, action)
-    def after(prefix = "", &action) = router.after << Filter.new(prefix, action)
+    # under prefix (inside on, under its prefix), 404s included; after runs even when
+    # the route halted or failed. not_found and error: the last one registered is used.
+    def before(prefix = "", &action) = router.before << Filter.new(scoped(prefix), action)
+    def after(prefix = "", &action) = router.after << Filter.new(scoped(prefix), action)
     def not_found(&action) = router.not_found << action
     def error(&action) = router.error << action
 
@@ -478,5 +546,9 @@ class Road
       CURRENT.res.redirect(location, status)
       raise Halt.new(nil, nil)
     end
+
+    private
+
+    def scoped(pattern) = Road.join(@prefix || "", pattern)
   end
 end
