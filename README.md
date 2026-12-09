@@ -51,7 +51,8 @@ Road::Server.from_env(App.handler).run   # BIND, PORT, WORKERS, IDLE_TIMEOUT
 
 The board PoC is the worked example:
 
-    $SPINEL_ROOT/bin/spinel --strict-require examples/board/bin/server.rb -o build/board/server
+    SPINEL_ROOT=... bin/road-build examples/board/bin/server.rb -o build/board/server
+    BOARD_DB=build/board/board.sqlite3 build/board/server migrate
     BOARD_DB=build/board/board.sqlite3 PORT=8080 build/board/server
     curl -i http://127.0.0.1:8080/api/posts/1
 

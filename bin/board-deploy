@@ -61,8 +61,7 @@ SH
 
 build_and_start = <<~SH
   cd /opt/road/src
-  nice -n 19 /opt/road/spinel/bin/spinel --strict-require examples/board/bin/server.rb -o /opt/road/bin/board-server.new
-  mv /opt/road/bin/board-server.new /opt/road/bin/board-server
+  SPINEL_ROOT=/opt/road/spinel nice -n 19 ruby bin/road-build examples/board/bin/server.rb -o /opt/road/bin/board-server --timeout 900
   printf '%s' #{Shellwords.escape(unit)} > /etc/systemd/system/road-board.service
   systemctl daemon-reload
   #{opts[:allow_from] ? "if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow from #{opts[:allow_from]} to any port #{opts[:port]} proto tcp; echo '#{opts[:allow_from]} #{opts[:port]}' >> /opt/road/ufw-allowed; fi" : "true"}
@@ -78,7 +77,7 @@ env = Staging.read_env
 Staging.check_target!(env)
 ssh = Staging.ssh(env)
 sync = ["rsync", "-az", "--delete", "-e", ssh[0..-2].join(" "), "--relative",
-        "./lib/", "./vendor/spinoff/lib/", "./examples/board/", "#{ssh[-1]}:/opt/road/src/"]
+        "./lib/", "./vendor/spinoff/lib/", "./examples/board/", "./bin/road-build", "./bin/probe", "#{ssh[-1]}:/opt/road/src/"]
 
 if opts[:dry_run]
   puts "# guard\n#{ssh.join(" ")} #{env["GUARD"]}"
