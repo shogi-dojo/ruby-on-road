@@ -18,6 +18,9 @@ receiver (`get "/posts/:id" do |id| html ... end`); see [docs/road-api.md](docs/
 - `default_headers "x-frame-options" => "DENY"`: headers on every response, 404/405/500 included; a route can overwrite them.
 - `log_requests`: opt-in `GET /posts/1 200 0.215ms` line per request on stdout.
 - `cors origins: [...]` (`lib/road/cors.rb`): preflight answers and `access-control-*` headers, in place of rack-cors.
+- Roda `json` semantics: a route, `not_found` or `error` block returning a Hash or Array
+  answers it as JSON, and `halt 404, {error: "..."}` takes a Hash or Array body.
+- `host` and `ip` (Rack's `request.ip` rules over `X-Forwarded-For` / `X-Real-IP`).
 - `bin/road-build ENTRY -o OUT`: one app, one native executable, with the pinned Spinel checked.
   App entries take `migrate` or `serve`; the board's unit migrates in `ExecStartPre`.
   [docs/deploy-many-apps.md](docs/deploy-many-apps.md): one binary, unit, port and SQLite per app, with RSS.

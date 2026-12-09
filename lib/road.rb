@@ -86,6 +86,19 @@ end
     true
   end
 
+  # Loopback, private (RFC 1918, fc00::/7) and link-local addresses: where proxies live.
+  def self.proxy_address?(addr)
+    a = addr.downcase
+    return true if a == "::1" || a == "localhost" || a == "unix" || a.start_with?("127.") || a.start_with?("10.")
+    return true if a.start_with?("192.168.") || a.start_with?("169.254.") || a.start_with?("fe80:")
+    return true if a.start_with?("fc") || a.start_with?("fd")
+    if a.start_with?("172.")
+      second = a[4, 3].to_i
+      return second >= 16 && second <= 31
+    end
+    false
+  end
+
   def self.h(value)
     str = value.to_s
     str.match?(HTML_SPECIAL) ? str.gsub(HTML_SPECIAL, HTML_ESCAPES) : str
@@ -162,6 +175,30 @@ end
     # The application/x-www-form-urlencoded body as a Hash of Strings.
     def form
       @form ||= Road.parse_pairs(body.dup.force_encoding(Encoding::UTF_8))
+    end
+
+    # The Host header without its port, or the Rack SERVER_NAME; "" when neither is there.
+    def host
+      value = header("host") || (@env ? @env["SERVER_NAME"] : nil) || ""
+      return value[1, value.index("]") - 1] if value.start_with?("[") && value.include?("]")
+      colon = value.index(":")
+      colon ? value[0, colon] : value
+    end
+
+    # The client address as Rack's request.ip finds it: the rightmost X-Forwarded-For
+    # entry that is not a private or loopback (proxy) address, else the leftmost, else
+    # X-Real-IP, else the Rack REMOTE_ADDR. The native server does not see the socket's
+    # peer, so run it behind a proxy that sets these headers (nginx: proxy_add_x_forwarded_for).
+    def ip
+      forwarded = header("x-forwarded-for")
+      if forwarded
+        hops = forwarded.split(",").map(&:strip).reject(&:empty?)
+        hops.reverse_each { |hop| return hop unless Road.proxy_address?(hop) }
+        return hops.first unless hops.empty?
+      end
+      real = header("x-real-ip")
+      return real.strip if real && !real.strip.empty?
+      @env ? @env["REMOTE_ADDR"] : nil
     end
 
     def header(name)
@@ -314,11 +351,18 @@ end
 
     def not_found? = @not_found
 
+    # A String body is sent as text (unless a content type is set); a Hash or Array
+    # is encoded as JSON, as Roda's json plugin does for r.halt(404, {error: ...}).
     def apply(res)
       res.status = @status if @status
-      return unless @body
-      res.body = @body
-      res.headers["content-type"] ||= "text/plain"
+      body = @body
+      return unless body
+      if body.is_a?(String)
+        res.body = body
+        res.headers["content-type"] ||= "text/plain"
+      else
+        res.json(JSON.generate(body))
+      end
     end
   end
 
@@ -509,7 +553,7 @@ end
     def handle(node, route, req, res, values)
       @before.each { |filter| filter.call(req.path) } unless @before.empty?
       if route
-        route.call(req, values)
+        returned(res, route.call(req, values))
       elsif node
         res.status = 405
         res["allow"] = node.allow
@@ -533,7 +577,14 @@ end
 
     def missing(res)
       res.status = 404
-      @not_found.last.call unless @not_found.empty?
+      returned(res, @not_found.last.call) unless @not_found.empty?
+    end
+
+    # A route, not_found or error block that returns a Hash or Array and wrote no body
+    # answers it as JSON, like Roda's json plugin. Other return values are ignored.
+    def returned(res, value)
+      return unless value.is_a?(Hash) || value.is_a?(Array)
+      res.json(JSON.generate(value)) if res.body.empty?
     end
 
     # Runs a handler or after filter: halt applies, an error goes to failed.
@@ -551,7 +602,7 @@ end
       defaults(res) unless @default_headers.empty?
       res.status = 500
       return res.text("Internal Server Error") if @error.empty?
-      @error.last.call(error)
+      returned(res, @error.last.call(error))
     rescue Halt => halt
       halt.apply(res)
     rescue StandardError => e
@@ -742,6 +793,8 @@ end
     def body = CURRENT.req.body
     def header(name) = CURRENT.req.header(name)
     def path = CURRENT.req.path
+    def host = CURRENT.req.host
+    def ip = CURRENT.req.ip
 
     # The session Hash (String keys and values), loaded on first use. Needs a store:
     # require lib/road/session.rb and call sessions(secret: ...) in the app.

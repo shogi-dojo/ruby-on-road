@@ -119,6 +119,8 @@ Unknown paths answer 404. A known path with another method answers 405 with `All
 | `header(name)` | Request header, case-insensitive, or nil |
 | `cookie(name)`, `cookies` | Request cookies, parsed on first use |
 | `path`, `request_method` | As received |
+| `host` | The Host header without its port (Rack: `SERVER_NAME` as fallback) |
+| `ip` | The client address like Rack's `request.ip`: the rightmost `X-Forwarded-For` entry that is not a private or loopback address, else `X-Real-IP`, else Rack's `REMOTE_ADDR`. The native server does not see the socket peer, so it must run behind a proxy that sets these. Probe: `probes/api/client.rb` |
 | `req` | The `Road::Request` itself |
 
 ### Response helpers
@@ -131,7 +133,8 @@ Unknown paths answer 404. A known path with another method answers 405 with `All
 | `content_type(type)`, `set_header(name, value)` | Response headers (names are lowercased) |
 | `set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)` | Adds a `set-cookie` line; the value is percent-encoded |
 | `delete_cookie(name, path: "/")` | Expires a cookie |
-| `halt(status = nil, body = nil)` | Stops the route or filter at once; the response is sent as it stands (after filters still run) |
+| `halt(status = nil, body = nil)` | Stops the route or filter at once; the response is sent as it stands (after filters still run). A Hash or Array body is sent as JSON (`halt 404, {error: "not_found"}`) |
+| A route block returning a Hash or Array | Sent as JSON when the block wrote no body, like Roda's `json` plugin; also for `not_found` and `error` blocks. Other return values are ignored. Probe: `probes/api/returns.rb` |
 | `redirect(location, status = 302)` | Sets `location` and halts |
 | `not_found!` | Halts into the `not_found` handler |
 | `res` | The `Road::Response` itself |
@@ -169,7 +172,7 @@ on Spinel, and the table says what Road does instead.
 | `params` merged | yes | `r.params` | **must** | String values only. Nested `a[b]=` / arrays: later |
 | Query, form, raw body | yes | yes | **must** (done) | |
 | JSON body | `JSON.parse(request.body.read)` | `json_parser` plugin | **must** (`json_body`) | |
-| JSON response | `json` (sinatra-contrib) | `json` plugin | **must** | |
+| JSON response | `json` (sinatra-contrib) | `json` plugin | **must** (done) | `json value`, or return a Hash/Array from the block; `halt 404, {error: ...}` |
 | Headers in / out | `request.env`, `headers` | `r.env`, `response[]` | **must** | |
 | Status, content type | `status`, `content_type` | `response.status=` | **must** | |
 | Redirect | halts | halts | **must** | |
@@ -177,7 +180,7 @@ on Spinel, and the table says what Road does instead.
 | Cookies | `request.cookies`, `response.set_cookie` | `cookies` plugin | **must** | |
 | Multipart / file uploads | yes | yes | should | Needs a multipart parser; the server already caps bodies |
 | `send_file`, attachment | yes | `sinatra_helpers` | should | |
-| Client IP, `X-Forwarded-For`, `ssl?` | yes | yes | should | Behind a proxy only, configured explicitly |
+| Client IP, `X-Forwarded-For`, host | yes | `r.ip`, `r.host` | **must** (`ip`, `host`) | From proxy headers natively (the server does not see the peer); `ssl?`: later |
 | Content negotiation (`provides`, `Accept`) | yes | `type_routing` | later | |
 | ETag / Last-Modified / caching helpers | yes | `caching` | later | |
 
