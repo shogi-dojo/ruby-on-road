@@ -7,6 +7,8 @@ Road is a Ruby web framework that agents drive from the command line. It aims to
 - [docs/road-api.md](docs/road-api.md) is the app API (routes, helpers, filters, handlers, cookies) and how it compares with Sinatra and Roda.
 - [docs/benchmarks.md](docs/benchmarks.md) measures Road against Rails, Sinatra, Hanami and Roda.
 - [docs/sequel-on-spinel.md](docs/sequel-on-spinel.md) explains why Road uses [Spinoff](https://github.com/shogi-dojo/spinoff) instead of Sequel.
+- [docs/herb-on-spinel.md](docs/herb-on-spinel.md) tries the Herb ERB toolchain on Spinel.
+- [docs/websockets-plan.md](docs/websockets-plan.md) plans WebSockets after MummyNG and Whisky.
 
 ## What runs today
 
