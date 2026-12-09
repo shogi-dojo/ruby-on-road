@@ -101,8 +101,8 @@ class App < Road
   get "/posts/:id", Posts::Show
   post "/posts", Posts::Create
 
-  get "/health" do |_req, res|
-    res.text "ok"
+  get "/health" do
+    text "ok"
   end
 end
 ```

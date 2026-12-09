@@ -22,12 +22,12 @@ A Road app:
 
 ```ruby
 class App < Road
-  get "/hello/:name" do |_req, res, name|
-    res.text "Hello, #{name}!"
+  get "/hello/:name" do |name|
+    text "Hello, #{name}!"
   end
 
-  post "/echo" do |req, res|
-    res.text req.body
+  post "/echo" do
+    text body
   end
 end
 ```

@@ -6,12 +6,12 @@ require_relative "../../lib/road"
 require_relative "../../lib/road/server"
 
 class LimitsApp < Road
-  get "/hello/:name" do |_req, res, name|
-    res.text "Hello, #{name}!"
+  get "/hello/:name" do |name|
+    text "Hello, #{name}!"
   end
 
-  post "/echo" do |req, res|
-    res.text "#{req.body.bytesize} bytes"
+  post "/echo" do
+    text "#{body.bytesize} bytes"
   end
 end
 

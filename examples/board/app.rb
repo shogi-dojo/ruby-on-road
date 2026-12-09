@@ -7,43 +7,42 @@ class Board < Road
   POSTS = Posts.new
   LATEST = 20
 
-  get "/health" do |_req, res|
-    res.text "ok"
+  get "/health" do
+    text "ok"
   end
 
-  get "/" do |_req, res|
-    res.html Views.index(POSTS.latest(LATEST), "", "", "")
+  get "/" do
+    html Views.index(POSTS.latest(LATEST), "", "", "")
   end
 
-  get "/posts/:id" do |_req, res, id|
+  get "/posts/:id" do |id|
     post = POSTS.find(id.to_i)
     if post
-      res.html Views.show(post)
+      html Views.show(post)
     else
-      res.status = 404
-      res.html Views.not_found
+      status 404
+      html Views.not_found
     end
   end
 
-  get "/api/posts/:id" do |_req, res, id|
+  get "/api/posts/:id" do |id|
     post = POSTS.find(id.to_i)
     if post
-      res.json post.to_json_text
+      json post.to_json_text
     else
-      res.status = 404
-      res.json "{\"error\":\"not found\"}"
+      status 404
+      json "{\"error\":\"not found\"}"
     end
   end
 
-  post "/posts" do |req, res|
-    form = req.form
+  post "/posts" do
     title = (form["title"] || "").strip
-    body = (form["body"] || "").strip
-    if title.empty? || body.empty?
-      res.status = 422
-      res.html Views.index(POSTS.latest(LATEST), "Title and body are required.", title, body)
+    content = (form["body"] || "").strip
+    if title.empty? || content.empty?
+      status 422
+      html Views.index(POSTS.latest(LATEST), "Title and body are required.", title, content)
     else
-      id = POSTS.create(title, body)
+      id = POSTS.create(title, content)
       res.redirect "/posts/#{id}", 303
     end
   end

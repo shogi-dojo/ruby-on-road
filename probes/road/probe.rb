@@ -4,88 +4,88 @@ require "stringio"
 require_relative "../../lib/road"
 
 class ProbeApp < Road
-  get "/" do |_req, res|
-    res.text "root"
+  get "/" do
+    text "root"
   end
 
-  get "/boom" do |_req, res|
-    res["x-echo"] = "set before the error"
+  get "/boom" do
+    set_header "x-echo", "set before the error"
     raise ArgumentError, "boom"
   end
 
-  get "/hello/:name" do |_req, res, name|
-    res.text "Hello, #{name}!"
+  get "/hello/:name" do |name|
+    text "Hello, #{name}!"
   end
 
-  get "/greet" do |req, res|
-    q = req.query
-    res.text "#{q["greeting"] || "Hello"}, #{q["name"] || "world"}!"
+  get "/greet" do
+    q = query
+    text "#{q["greeting"] || "Hello"}, #{q["name"] || "world"}!"
   end
 
-  get "/users/:uid/posts/:pid" do |_req, res, uid, pid|
-    res.text "user=#{uid} post=#{pid}"
+  get "/users/:uid/posts/:pid" do |uid, pid|
+    text "user=#{uid} post=#{pid}"
   end
 
-  get "/hdr" do |req, res|
-    res["x-echo"] = req.header("x-token") || "none"
-    res.text "tok=#{req.header("X-Token") || "none"}"
+  get "/hdr" do
+    set_header "x-echo", header("x-token") || "none"
+    text "tok=#{header("X-Token") || "none"}"
   end
 
-  post "/echo" do |req, res|
-    res.text req.body
+  post "/echo" do
+    text body
   end
 
   # Static vs :param priority and backtracking
-  get "/items/new" do |_req, res|
-    res.text "static:new"
+  get "/items/new" do
+    text "static:new"
   end
 
-  get "/items/special/edit" do |_req, res|
-    res.text "static:special/edit"
+  get "/items/special/edit" do
+    text "static:special/edit"
   end
 
-  get "/items/:id" do |req, res, id|
-    res.text "param:id=#{id} named=#{req.param("id")}"
+  get "/items/:id" do |id|
+    text "param:id=#{id} named=#{req.param("id")}"
   end
 
-  get "/items/:item_id/detail" do |req, res, item_id|
-    res.text "param:item_id=#{item_id} named=#{req.param("item_id")}"
+  get "/items/:item_id/detail" do |item_id|
+    text "param:item_id=#{item_id} named=#{req.param("item_id")}"
   end
 
   # 4+ parameters (no 3-param cap)
-  get "/org/:org/team/:team/repo/:repo/pr/:pr/file/:file" do |req, res|
-    p = req.params
-    res.text "5p:#{p["org"]}/#{p["team"]}/#{p["repo"]}/#{p["pr"]}/#{p["file"]} named=#{req.param("org")}:#{req.param("file")}"
+  get "/org/:org/team/:team/repo/:repo/pr/:pr/file/:file" do |_org, _team, _repo, _pr, _file|
+    p = params
+    text "5p:#{p["org"]}/#{p["team"]}/#{p["repo"]}/#{p["pr"]}/#{p["file"]} named=#{req.param("org")}:#{req.param("file")}"
   end
 
   # Trailing slash distinction
-  get "/trail" do |_req, res|
-    res.text "no-slash"
+  get "/trail" do
+    text "no-slash"
   end
 
-  get "/trail/" do |_req, res|
-    res.text "with-slash"
+  get "/trail/" do
+    text "with-slash"
   end
 
   # Trailing *splat catch-all with static sibling
-  get "/files/latest" do |_req, res|
-    res.text "latest-file"
+  get "/files/latest" do
+    text "latest-file"
   end
 
-  get "/files/*path" do |req, res, path|
-    res.text "splat:#{path} named=#{req.param("path")}"
+  get "/files/*path" do |rest|
+    text "splat:#{rest} named=#{req.param("path")}"
   end
 
   # Form, HTML and JSON helpers; x-echo reports the content type set by the helper.
-  post "/form" do |req, res|
-    f = req.form
-    res.html "<h1>#{Road.h(f["title"])}</h1><p>#{Road.h(f["body"])}</p><i>#{f.size}</i>"
-    res["x-echo"] = res["content-type"]
+  post "/form" do
+    f = form
+    html "<h1>#{Road.h(f["title"])}</h1><p>#{Road.h(f["body"])}</p><i>#{f.size}</i>"
+    set_header "x-echo", res["content-type"]
   end
 
-  get "/api/item/:id" do |_req, res, id|
-    res.json "{\"id\":#{id.to_i},\"name\":\"#{Road.h("a&b")}\"}"
-    res["x-echo"] = res["content-type"]
+  get "/api/item/:id" do |id|
+    json "{\"id\":#{id.to_i},\"name\":\"#{Road.h("a&b")}\"}"
+    set_header "x-echo", res["content-type"]
   end
 end
 
