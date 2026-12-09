@@ -1,8 +1,8 @@
-# The snails-benchmark scenario in Road: GET /up and GET /items/:id over the same
-# SQLite table, answering the same JSON bytes as the snails app.
+# The benchmark scenario in Road (docs/benchmarks.md): GET /up and GET /items/:id over the same
+# SQLite table, answering the same JSON bytes as the other framework apps.
 require "json"
-require_relative "../../lib/road"
-require_relative "../../lib/road/sqlite"
+require_relative "../../../lib/road"
+require_relative "../../../lib/road/sqlite"
 
 class Items
   def initialize(path)

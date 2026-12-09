@@ -238,6 +238,6 @@ The shapes Road uses instead, each checked on the same revision:
 
 The segment tree does all matching; nesting and mounting only change which patterns
 are added at boot. Per request, the new API adds two writes (the context), and one
-empty-array check each for before and after filters. Measured with
-`probes/snails_compare/cpu_bench`, 1 worker, 32 connections (see the PR and
-`docs/snails-comparison.md` for the numbers before and after).
+empty-array check each for before and after filters. [benchmarks.md](benchmarks.md)
+measures it against `main` (no measurable change) and against Rails, Sinatra, Hanami
+and Roda.

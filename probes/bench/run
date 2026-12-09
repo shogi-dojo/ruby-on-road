@@ -1,0 +1,46 @@
+#!/bin/bash
+# Runs the benchmark scenario (docs/benchmarks.md) against each target, one process each, and
+# prints one line per target and route from cpu_bench.
+#
+#   probes/bench/run                      # every target
+#   probes/bench/run roda road-native     # some of them
+#
+# Env: DATABASE_PATH (default build/bench/items.sqlite3, created when missing),
+# ROUTES (default "/up /items/42"), ROAD_NATIVE (a prebuilt binary to use instead of
+# compiling probes/bench/road/server.rb), and C, T, D for wrk (see cpu_bench).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+out=$root/build/bench
+mkdir -p "$out"
+db=${DATABASE_PATH:-$out/items.sqlite3}
+if [ ! -f "$db" ]; then
+  sqlite3 "$db" "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+    price INTEGER NOT NULL, status TEXT NOT NULL);
+    WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<10000)
+    INSERT INTO items SELECT x, 'Item '||x, 'Description for item '||x, x*100, 'active' FROM c;"
+fi
+targets=${*:-rails sinatra hanami roda road-cruby road-native}
+routes=${ROUTES:-/up /items/42}
+port=4620
+puma() {
+  echo env DATABASE_PATH="$db" RUBY_YJIT_ENABLE=1 BUNDLE_GEMFILE="$here/Gemfile" \
+    bundle exec puma -q -t 1:1 -w 0 -b tcp://127.0.0.1:$port "$here/$1.ru"
+}
+for target in $targets; do
+  case $target in
+    road-native)
+      bin=${ROAD_NATIVE:-$out/road-native}
+      if [ -z "${ROAD_NATIVE:-}" ]; then
+        "${SPINEL_ROOT:?set SPINEL_ROOT}/bin/spinel" --strict-require "$here/road/server.rb" -o "$bin" > "$out/road-native.build.log" 2>&1
+      fi
+      cmd="env DATABASE_PATH=$db PORT=$port WORKERS=1 $bin" ;;
+    road-cruby) cmd=$(puma road) ;;
+    rails|sinatra|hanami|roda) cmd=$(puma "$target") ;;
+    *) echo "unknown target $target" >&2; exit 2 ;;
+  esac
+  for route in $routes; do
+    # shellcheck disable=SC2086
+    "$here/cpu_bench" "$target $route" $port "$route" -- $cmd 2> /dev/null
+  done
+done
