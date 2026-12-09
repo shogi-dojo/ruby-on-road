@@ -103,6 +103,7 @@ The rules that follow from this:
 | `error { \|e\| }` | Runs when a route or filter raises a `StandardError`; the response was reset and the status is 500. The error is logged to stderr first |
 | `default_headers "x-frame-options" => "DENY", ...` | Headers every response starts with, set before filters and the route run, so they can overwrite or delete them. 404, 405, halts and 500s carry them too (an error puts them back after resetting the response). A later call adds or replaces names; a mounted app's are not used. Probe: `probes/api/default_headers.rb` |
 | `log_requests` | Off by default. Prints one line per request to stdout once the response is complete, 404s, halts and 500s included: `GET /posts/1 200 0.215ms` (method, path without the query, status, duration in ms with three decimals). An optional block replaces the monotonic clock (`log_requests { fake_seconds }`) for reproducible output. Probe: `probes/api/request_log.rb` |
+| `cors origins: [...], methods:, headers: ["*"], expose: [], max_age: 600, credentials: false` | `require_relative ".../lib/road/cors"`. A before filter answers a preflight (`OPTIONS` with `Access-Control-Request-Method`) from an allowed origin with 204, the methods, the headers (`"*"` echoes what was asked) and the max age; an after filter adds `access-control-allow-origin` (and `vary: origin`, credentials, expose) to every response for that origin, 404s and 500s included. `origins: ["*"]` allows any origin, echoed back when `credentials: true`. Other origins get no CORS headers. Probe: `probes/api/cors.rb` |
 
 Unknown paths answer 404. A known path with another method answers 405 with `Allow`.
 `HEAD` uses the `GET` route when there is no `HEAD` route, and sends no body.
@@ -189,6 +190,7 @@ on Spinel, and the table says what Road does instead.
 | `error` handler | per class or status | `error_handler` plugin | **must** | One handler; `case e` inside it for per-class handling. Per-class registration: later |
 | Default response headers | `headers` in a filter | `default_headers` plugin | **must** (done) | `default_headers "x-frame-options" => "DENY"` |
 | Request log | `Rack::CommonLogger` | `common_logger` plugin | **must** (`log_requests`) | Method, path, status and duration on stdout; no client IP or response size yet |
+| CORS | `sinatra-cross_origin`, rack-cors | rack-cors | **must** (`cors`) | Built in, since Rack middleware doesn't run natively |
 
 ### Sessions, assets, views
 
