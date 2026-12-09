@@ -10,6 +10,11 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Fixed
+
+- `log_requests` flushes each line. A native binary block-buffers stdout into a pipe, so under
+  journald or `podman logs` the lines appeared only when the buffer filled or the process exited.
+
 ## [0.2.2] - 2026-12-09
 
 ### Changed
