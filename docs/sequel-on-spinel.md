@@ -117,5 +117,5 @@ stays available and is what Spinoff compiles down to anyway.
 
 | Bug | Reproducer | `300660eb1` | master `b0c011c47` | Road's workaround |
 | --- | --- | --- | --- | --- |
-| A string `module_eval` aborts the compiler (Prism `pm_constant_pool_id_to_constant` assertion) instead of being refused | `def c(n) = Object.module_eval("::#{n}")` | Crash | Crash | None needed (Road does not do this). Report upstream |
+| A string `module_eval` aborts the compiler (Prism `pm_constant_pool_id_to_constant` assertion) instead of being refused | `def c(n) = Object.module_eval("::#{n}")` | Crash | Crash | None needed (Road does not do this). Cause: any `eval`/`class_eval`/`module_eval` of an interpolated String whose static text does not parse (`"::#{n}"` reads as `::x`). A fix that refuses it instead, with a test in `test/reject/`, is on a local Spinel branch, `fix/eval-interpolated-constant-path`; with it Sequel's model layer reaches the same `date` refusal as `sequel/core`. Not yet sent upstream |
 | `case x when CONST` never matches when another namespace defines a constant of the same name | `class A; INTEGER = 1; end; module M; INTEGER = 1; def self.v(t) = (case t when INTEGER then :int else :other end); end; M.v(1)` returns `:other` | Miscompiles | Fixed | None: Road pins `b0c011c47` |
