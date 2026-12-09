@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require_relative "road/version"
 
 # Road: a small web framework that runs on CRuby and compiles natively with Spinel.
@@ -46,6 +47,12 @@ class Road
     end
   end
 
+  # Percent-encodes every byte except A-Z a-z 0-9 - . _ ~ (cookie values).
+  def self.escape(str)
+    return str if str.match?(/\A[A-Za-z0-9\-._~]*\z/)
+    str.b.gsub(/[^A-Za-z0-9\-._~]/) { |c| "%#{c.ord.to_s(16).upcase.rjust(2, "0")}" }.force_encoding(Encoding::UTF_8)
+  end
+
   # Joins a prefix and a pattern: join("/posts", ":id") and join("/posts", "/:id") are
   # "/posts/:id", join("/posts", "") is "/posts" and join("", "") is "/".
   def self.join(prefix, pattern)
@@ -75,7 +82,7 @@ class Road
       @body = body
       @env = env
       @param_names = @param_values = nil
-      @params = @query = @form = @headers = nil
+      @params = @path_params = @query = @form = @headers = @cookies = nil
       self
     end
 
@@ -85,14 +92,37 @@ class Road
       @param_values = values
     end
 
-    # Path parameters by name: {"id" => "42"} for "/posts/:id". Built on first use.
+    # Path captures, then urlencoded form fields, then query fields, in one Hash of
+    # Strings; on a clash the earlier source wins. Built on first use.
     def params
-      @params ||= @param_names ? @param_names.zip(@param_values).to_h : {}
+      @params ||= merged_params
+    end
+
+    # Path parameters by name: {"id" => "42"} for "/posts/:id".
+    def path_params
+      @path_params ||= @param_names ? @param_names.zip(@param_values).to_h : {}
     end
 
     # A path parameter by name: req.param("id") for "/posts/:id".
     def param(name)
-      params[name]
+      path_params[name]
+    end
+
+    # The body parsed as JSON. Malformed JSON halts with 400.
+    def json
+      JSON.parse(body)
+    rescue JSON::ParserError
+      raise Halt.new(400, "Malformed JSON body")
+    end
+
+    # Request cookies by name, parsed from the Cookie header on first use.
+    def cookies
+      @cookies ||= parse_cookies(header("cookie") || "")
+    end
+
+    def form?
+      type = header("content-type")
+      type ? type.downcase.start_with?("application/x-www-form-urlencoded") : false
     end
 
     def body
@@ -125,6 +155,22 @@ class Road
 
     private
 
+    def merged_params
+      merged = {}
+      query.each { |key, value| merged[key] = value }
+      form.each { |key, value| merged[key] = value } if form?
+      path_params.each { |key, value| merged[key] = value }
+      merged
+    end
+
+    def parse_cookies(line)
+      line.split(";").each_with_object({}) do |pair, cookies|
+        name, value = pair.split("=", 2)
+        name = name.strip
+        cookies[name] = Road.unescape(value.strip) if value && !name.empty? && !cookies.key?(name)
+      end
+    end
+
     def rack_header(key)
       case key
       when "content-type" then @env["CONTENT_TYPE"]
@@ -140,6 +186,7 @@ class Road
 
     def initialize
       @headers = {}
+      @cookies = []
       reset
     end
 
@@ -147,8 +194,27 @@ class Road
       @status = 200
       @body = ""
       @headers.clear
+      @cookies.clear unless @cookies.empty?
       self
     end
+
+    # Adds a set-cookie line. The value is percent-encoded; same_site nil omits it.
+    def set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)
+      line = +"#{name}=#{Road.escape(value)}; Path=#{path}"
+      line << "; Max-Age=#{max_age}" if max_age
+      line << "; HttpOnly" if http_only
+      line << "; SameSite=#{same_site}" if same_site
+      line << "; Secure" if secure
+      @cookies << line
+      nil
+    end
+
+    def delete_cookie(name, path: "/")
+      set_cookie(name, "", path: path, max_age: 0)
+    end
+
+    # The set-cookie lines, in the order added.
+    def cookies = @cookies
 
     def [](name)
       @headers[name.downcase]
@@ -178,14 +244,18 @@ class Road
     def write_to(out, head = false)
       out << STATUS_LINES.fetch(@status) { "HTTP/1.1 #{@status} Unknown\r\n" }
       @headers.each { |name, value| out << name << ": " << value << "\r\n" }
+      @cookies.each { |line| out << "set-cookie: " << line << "\r\n" } unless @cookies.empty?
       return out << "\r\n" if NO_BODY.include?(@status)
       out << "content-length: " << @body.bytesize.to_s << "\r\n" unless @headers.key?("content-length")
       return out << "\r\n" if head
       out << "\r\n" << @body
     end
 
+    # Rack gets several cookies as one set-cookie value joined by newlines, which
+    # Rack servers split back into lines.
     def to_rack(head = false)
       headers = @headers.dup
+      headers["set-cookie"] = @cookies.join("\n") unless @cookies.empty?
       return [@status, headers, []] if NO_BODY.include?(@status)
       headers["content-length"] ||= @body.bytesize.to_s
       [@status, headers, head || @body.empty? ? [] : [@body]]
@@ -522,6 +592,9 @@ class Road
     # The request in flight.
     def req = CURRENT.req
     def params = CURRENT.req.params
+    def json_body = CURRENT.req.json
+    def cookie(name) = CURRENT.req.cookies[name]
+    def cookies = CURRENT.req.cookies
     def query = CURRENT.req.query
     def form = CURRENT.req.form
     def body = CURRENT.req.body
@@ -533,10 +606,18 @@ class Road
     def res = CURRENT.res
     def text(body) = CURRENT.res.text(body)
     def html(body) = CURRENT.res.html(body)
-    def json(body) = CURRENT.res.json(body)
+    # A String is sent as already-encoded JSON; anything else goes through JSON.generate.
+    def json(value) = CURRENT.res.json(value.is_a?(String) ? value : JSON.generate(value))
     def status(code) = CURRENT.res.status = code
     def content_type(type) = CURRENT.res["content-type"] = type
     def set_header(name, value) = CURRENT.res[name] = value
+
+    def set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)
+      CURRENT.res.set_cookie(name, value, path: path, max_age: max_age, http_only: http_only,
+                                          same_site: same_site, secure: secure)
+    end
+
+    def delete_cookie(name, path: "/") = CURRENT.res.delete_cookie(name, path: path)
 
     # Stopping early: the response is sent as it stands, after filters still run.
     def halt(status = nil, body = nil) = raise(Halt.new(status, body))
