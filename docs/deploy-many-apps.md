@@ -18,10 +18,13 @@ The entry file is the app's whole program. `ARGV[0]` picks the command:
 
 ```ruby
 require_relative "../app"
+require_relative "../db/migrations" # MIGRATIONS: the app's migration objects, in order
 require_relative "../../../lib/road/server"
 
 case ARGV.empty? ? "serve" : ARGV[0]
-when "migrate" then Ballet::DB.migrate!(ENV.fetch("DATABASE_PATH")) # up to date, then exit
+when "migrate"
+  db = Spinoff::SQLite.new(ENV.fetch("DATABASE_PATH"))
+  Spinoff::Migrator.run(db, MIGRATIONS) # applies the pending ones, then exit
 when "serve" then Road::Server.from_env(Ballet.handler).run
 else
   $stderr.puts "usage: server [migrate|serve]"
@@ -32,9 +35,11 @@ end
 `migrate` brings the database up to date and exits 0. `serve` (the default) serves
 until SIGTERM. One binary does both, so a server never holds an app's source, a Ruby or
 a gem. `examples/board/bin/server.rb` is the worked example. Its `migrate` runs the
-board's own `CREATE TABLE IF NOT EXISTS` and seed for now. Once Spinoff's migrator
-lands (Spinoff S3), it becomes `Spinoff::Migrator.run`, and the vendored Spinoff gets
-bumped then.
+board's own `CREATE TABLE IF NOT EXISTS` and seed for now. `Spinoff::Migrator.run(db,
+migrations)` is being built in Spinoff (branch `feat/sequel-parity`). It keeps Sequel's
+`schema_info` table, so a database Sequel migrated carries on where it stopped. The
+example above is written against that API and works once Spinoff's PR lands and
+`vendor/spinoff` is bumped to it; this PR does not bump it.
 
 Build it with the pinned Spinel:
 
