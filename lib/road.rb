@@ -411,7 +411,7 @@ end
 
   class Router
     attr_reader :table, :before, :after, :not_found, :error, :default_headers
-    attr_accessor :store
+    attr_accessor :store, :log_requests, :clock
 
     def initialize
       @root = Node.new
@@ -424,6 +424,8 @@ end
       @error = []
       @store = nil # a SessionStore, set by sessions
       @default_headers = {} # lowercase name => value, set on every response first
+      @log_requests = false
+      @clock = nil # a block returning seconds as a Float; nil means the monotonic clock
     end
 
     def add(method, pattern, action)
@@ -473,6 +475,7 @@ end
     private
 
     def dispatch(req, res)
+      start = @log_requests ? now : 0.0
       ctx = CURRENT
       ctx.req = req
       ctx.res = res
@@ -485,7 +488,20 @@ end
       handle(node, route_for(node, req.method), req, res, values)
       protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
       protect(req, res) { store.save(ctx) } if store && ctx.session && res.status < 500
+      log(req, res, start) if @log_requests
       res
+    end
+
+    def now
+      clock = @clock
+      clock ? clock.call : Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    # One line per request on stdout: "GET /posts/1 200 0.215ms". The duration is
+    # whole microseconds, printed as milliseconds with three decimals.
+    def log(req, res, start)
+      us = ((now - start) * 1_000_000).round
+      $stdout.puts "#{req.method} #{req.path} #{res.status} #{us / 1000}.#{(us % 1000).to_s.rjust(3, "0")}ms"
     end
 
     # Before filters, then the route, 405 or 404. halt stops here; an error answers 500
@@ -699,6 +715,16 @@ end
       res.file(MIME_TYPES[ext] || "application/octet-stream", File.binread(full).force_encoding(Encoding::UTF_8))
     end
     def error(&action) = router.error << action
+
+    # Logs one line per request to stdout, after the response is complete:
+    #   GET /posts/1 200 0.215ms
+    # Off by default. The optional block replaces the monotonic clock (seconds as a
+    # Float), which makes the durations reproducible in tests.
+    def log_requests(&clock)
+      router.log_requests = true
+      router.clock = clock
+      nil
+    end
 
     # Entries: serve for tests and the native path, call for Rack, handler for Road::Server.
     def serve(method, path, query, head, body, out) = router.serve(method, path, query, head, body, out)
