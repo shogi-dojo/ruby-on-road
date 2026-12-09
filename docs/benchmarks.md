@@ -89,4 +89,46 @@ The differences are within run-to-run noise (separate runs of `main` alone range
 
 ## Results (VPS)
 
-Pending: the same run on a 1-vCPU Vultr box, with wrk on a separate machine.
+The same apps on a Vultr `vhp-1c-2gb-amd` (1 AMD vCPU, 2 GB, the "$12 server",
+Warsaw, Debian 13), with wrk on a separate `vhp-4c-8gb-amd` in the same region. Ruby
+4.0.10 with YJIT and Spinel `300660eb1` were built on the load generator and copied to
+the box, so both runtimes match the Mac setup. Server CPU comes from `/proc` on the
+box. `probes/bench/vps` runs it (see its header); both machines were deleted after the
+run. 2026-12-09, two passes, the better pass per row.
+
+`GET /items/:id` (CPU-bound on every target):
+
+| Target | req/s | CPU (cores) | req per CPU-second | vs Rails | p99 | RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rails | 3,700 | 1.00 | 3,700 | 1.0× | 12.2 ms | 100 MB |
+| Sinatra | 5,400 | 1.01 | 5,400 | 1.5× | 9.5 ms | 70 MB |
+| Hanami | 7,500 | 1.00 | 7,500 | 2.0× | 8.5 ms | 73 MB |
+| Roda | 10,600 | 1.00 | 10,600 | 2.9× | 5.7 ms | 103 MB |
+| Road on CRuby | 11,800 | 1.01 | 11,700 | 3.2× | 5.1 ms | 105 MB |
+| **Road native** | **39,400** | 1.01 | **39,100–39,800** | **10.7×** | 1.7 ms | 7 MB |
+
+`GET /up`:
+
+| Target | req/s | CPU (cores) | req per CPU-second | vs Rails | p99 | RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rails | 4,100 | 1.00 | 4,100 | 1.0× | 11.3 ms | 100 MB |
+| Sinatra | 6,900 | 1.00 | 6,900 | 1.7× | 8.1 ms | 71 MB |
+| Hanami | 9,900 | 1.00 | 9,900 | 2.4× | 6.0 ms | 71 MB |
+| Roda | 14,600 | 1.00 | 14,600 | 3.6× | 4.4 ms | 113 MB |
+| Road on CRuby | 14,900 | 1.00 | 15,000 | 3.7× | 4.1 ms | 116 MB |
+| **Road native** | **65,700** | 0.70 | ~92,000 | ~23× | 0.65 ms | 5 MB |
+
+Road native does not fill the core on `/up`. It stays at 61–67k req/s and 0.56–0.70
+cores whether wrk runs 2 threads with 32 connections or 4 with 128, while the CPU-bound
+`/items/:id` reaches 1.0 core. So the box's network path caps it, not Road or wrk, and
+its per-CPU-second figure at part load is approximate. `/items/:id` is the clean
+comparison: natively, Road does 3.7× Roda and 10.7× Rails on one vCPU.
+
+Before and after the new app API on the VPS:
+
+| Route | Road native, main | Road native, new API | Road CRuby, main | Road CRuby, new API |
+| --- | ---: | ---: | ---: | ---: |
+| `/items/:id` | 37,200–41,300 | 39,100–39,800 | 11,400–11,700 | 11,300–11,700 |
+| `/up` (network-capped) | 88,600–90,000 | 92,100–94,300 | 14,500–14,800 | 14,900–15,000 |
+
+The ranges overlap: no measurable cost on the 1-vCPU box either.
