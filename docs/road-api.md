@@ -98,7 +98,7 @@ The rules that follow from this:
 | `get/post/put/patch/delete/options/head pattern do \|*captures\| ... end` | A route. Segments: literal, `:name`, trailing `*rest`. Static beats `:param` beats `*splat`, with backtracking |
 | `on "/prefix" do ... end` | Nesting, resolved at boot. Inside, patterns are relative (`get ":id"`, `post do`), filters are scoped to the prefix. Nests to any depth |
 | `mount "/prefix", OtherApp` | Copies another Road class's routes and filters under a prefix at boot |
-| `before(prefix = nil) { }`, `after(prefix = nil) { }` | Filters, in declaration order, for every request under the prefix (all requests without one), including 404s |
+| `before(prefix = nil) { }`, `after(prefix = nil) { }` | Filters, in declaration order, for every request under the prefix (all requests without one), including 404s. A prefix segment `:name` matches any one segment |
 | `not_found { }` | Runs for unmatched paths and `not_found!`; the status is already 404 |
 | `error { \|e\| }` | Runs when a route or filter raises a `StandardError`; the response was reset and the status is 500. The error is logged to stderr first |
 
@@ -182,7 +182,7 @@ on Spinel, and the table says what Road does instead.
 
 | Feature | Sinatra | Roda | Road | Notes |
 | --- | --- | --- | --- | --- |
-| before / after filters | yes, with patterns | `hooks` plugin | **must** | Prefix-scoped, not pattern-scoped |
+| before / after filters | yes, with patterns | `hooks` plugin | **must** | Prefix-scoped; `:param` segments allowed (`before "/posts/:id"`) |
 | `not_found` handler | yes | `not_found` plugin | **must** | |
 | `error` handler | per class or status | `error_handler` plugin | **must** | One handler; `case e` inside it for per-class handling. Per-class registration: later |
 

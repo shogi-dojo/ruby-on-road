@@ -4,6 +4,9 @@ Road is a Ruby web framework that agents drive from the command line. It aims to
 
 - [docs/blueprint.md](docs/blueprint.md) describes where Road is going: principles, the ideas taken from Rails, Hanami and Roda, the `road` CLI contract, the Spinel rules and the milestones.
 - [docs/server-poc.md](docs/server-poc.md) defines milestone M0: a Road + SQLite app load-tested on a 1-vCPU box.
+- [docs/road-api.md](docs/road-api.md) is the app API (routes, helpers, filters, handlers, cookies) and how it compares with Sinatra and Roda.
+- [docs/benchmarks.md](docs/benchmarks.md) measures Road against Rails, Sinatra, Hanami and Roda.
+- [docs/sequel-on-spinel.md](docs/sequel-on-spinel.md) explains why Road uses [spinoff](spinoff/README.md) instead of Sequel.
 
 ## What runs today
 
@@ -13,6 +16,7 @@ Road is a Ruby web framework that agents drive from the command line. It aims to
 | `lib/road/server.rb` | `Road::Server`: plain-Ruby HTTP/1.1 event loop that Spinel compiles with no refusals into its single-threaded runtime, scaled by forked workers. Enforces header and body limits and an idle timeout, and exits cleanly on SIGTERM |
 | `lib/road/transport.rb` | Socket transport for the server: epoll/kqueue and raw descriptors through FFI on native builds, `IO.select` and `TCPSocket` on CRuby |
 | `lib/road/version.rb`, `CHANGELOG.md` | `Road::VERSION` (semver) and the release notes |
+| `spinoff/` | Spinoff: Sequel-style datasets over `Road::SQLite`, compiled natively ([docs/sequel-on-spinel.md](docs/sequel-on-spinel.md)) |
 | `lib/road/sqlite.rb` | `Road::SQLite`: typed statements over libsqlite3 through FFI on native builds, the sqlite3 gem on CRuby |
 | `examples/board/` | The server PoC app ([docs/server-poc.md](docs/server-poc.md)): Road + SQLite, one source for CRuby and the native binary |
 | `bin/board-load`, `bin/board-deploy`, `bin/board-vps`, `bin/board-mummy` | Stepped k6 load with a verdict for each step, the guarded staging deploy, the temporary load-test VPS and the MummyNG comparison run |
