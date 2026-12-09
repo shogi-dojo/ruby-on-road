@@ -70,6 +70,8 @@ bumps MINOR (0.2.0 -> 0.3.0) and anything else PATCH; from 1.0.0 breaking change
 - `bin/probe` fails its `meta/version` check when `Road::VERSION` is not the newest release
   in CHANGELOG.md.
 - Apps depend on a tag, never on main: `git submodule add` then `git -C vendor/road checkout v0.2.0`.
+- Road itself pins `vendor/spinoff` to a Spinoff tag (`git -C vendor/spinoff checkout v0.2.0`, then commit
+  the submodule), not to Spinoff's main; bumping it is a Changed line in the CHANGELOG.
 
 ## Requirements
 

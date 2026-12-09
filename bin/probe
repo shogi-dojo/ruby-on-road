@@ -144,10 +144,15 @@ end
 # left half done (bin/release does both).
 def version_check
   version = (ROOT / "lib/road/version.rb").read[/VERSION = "([^"]+)"/, 1].to_s
-  newest = (ROOT / "CHANGELOG.md").read[/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d\d-\d\d$/, 1].to_s
-  ok = version.match?(/\A\d+\.\d+\.\d+\z/) && version == newest
-  {"status" => ok ? "pass" : "failure",
-   "diagnostic" => ok ? "Road::VERSION #{version}" : "Road::VERSION #{version.inspect} but CHANGELOG's newest release is #{newest.inspect}"}
+  log = (ROOT / "CHANGELOG.md").read
+  newest = log[/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d\d-\d\d$/, 1].to_s
+  unreleased = log.index("\n## [Unreleased]\n")
+  release = log.index(/^## \[\d/)
+  problem = if !version.match?(/\A\d+\.\d+\.\d+\z/) then "Road::VERSION #{version.inspect} is not X.Y.Z"
+            elsif version != newest then "Road::VERSION #{version} but CHANGELOG's newest dated release is #{newest.inspect}"
+            elsif unreleased.nil? || release.nil? || unreleased > release then "CHANGELOG needs ## [Unreleased] above ## [#{version}]"
+            end
+  {"status" => problem ? "failure" : "pass", "diagnostic" => problem || "Road::VERSION #{version}"}
 end
 
 def main
