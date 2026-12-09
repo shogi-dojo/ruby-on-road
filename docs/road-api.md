@@ -1,0 +1,243 @@
+# Road's app API
+
+This is the API a Road app is written against: what Road gives app authors, how it
+compares with Sinatra and Roda, and what Spinel rules out. Everything marked **must**
+is implemented in `lib/road.rb` and covered by a parity probe under `probes/api/`.
+
+Verified on Spinel `300660eb1` (`--strict-require`), CRuby 4.0.10.
+
+## What a Road app looks like
+
+```ruby
+require_relative "../../lib/road"
+require_relative "repos/posts"
+require_relative "views/posts"
+
+class Blog < Road
+  POSTS = Posts.new
+
+  before "/admin" do
+    halt 401, "Sign in first" unless cookie("admin") == "yes"
+  end
+
+  get "/" do
+    html Views.index(POSTS.latest(20))
+  end
+
+  on "/posts" do
+    post do
+      title = params["title"].to_s.strip
+      halt 422, "Title is required" if title.empty?
+      redirect "/posts/#{POSTS.create(title)}", 303
+    end
+
+    get ":id" do |id|
+      post = POSTS.find(id.to_i) or not_found!
+      html Views.show(post)
+    end
+  end
+
+  on "/api" do
+    get "/posts/:id" do |id|
+      post = POSTS.find(id.to_i) or not_found!
+      json post.to_h                    # a Hash or Array is encoded, a String is sent as is
+    end
+
+    post "/posts" do
+      data = json_body                  # malformed JSON halts with 400
+      status 201
+      json({"id" => POSTS.create(data["title"].to_s)})
+    end
+  end
+
+  get "/login" do
+    set_cookie "admin", "yes", max_age: 3600
+    redirect "/admin"
+  end
+
+  mount "/admin", Admin                 # another Road class, under a prefix
+
+  not_found { html Views.not_found }
+  error { |e| html Views.oops }         # any StandardError from a route or filter
+end
+```
+
+Native entry (unchanged): `Road::Server.from_env(Blog.handler).run`. On CRuby,
+`run Blog` in a `config.ru`.
+
+### How it reads like Sinatra without metaprogramming
+
+Sinatra runs each route block with `instance_exec`, so `self` is a new app instance and
+`params`, `halt` and `json` are instance methods. Spinel refuses that shape
+(`instance_eval` of a stored block, see "Refusals" below). Road gets the same look from
+plain Ruby: a block written in a class body already has `self` = the app class, so the
+helpers are **class methods** that Road defines once. They read and write the request
+in flight through `Road::CURRENT`, one context per process.
+
+That works because a Road process handles one request at a time: each native worker is
+a single-threaded event loop. On CRuby, run the Rack server with one thread per process
+(`iodine -t 1`, `puma -t 1:1`, or any forking server). Road never uses `Thread` or
+`Mutex`, because either one makes Spinel link its threaded runtime, which costs 12% or
+more on every request.
+
+The rules that follow from this:
+
+- Route blocks receive the path parameters, in order: `get "/u/:uid/p/:pid" do |uid, pid|`.
+- Helpers are called without a receiver. `req` and `res` are there when you need the
+  objects themselves (`res.status`, `req.headers`).
+- App-specific helpers are class methods: `def self.current_user = ...` inside the app class.
+  Runtime `extend` is refused, so a helper module is mixed in with
+  `class << self; include Helpers; end`.
+
+## Reference
+
+### Routing (class level)
+
+| API | Meaning |
+| --- | --- |
+| `get/post/put/patch/delete/options/head pattern do \|*captures\| ... end` | A route. Segments: literal, `:name`, trailing `*rest`. Static beats `:param` beats `*splat`, with backtracking |
+| `on "/prefix" do ... end` | Nesting, resolved at boot. Inside, patterns are relative (`get ":id"`, `post do`), filters are scoped to the prefix. Nests to any depth |
+| `mount "/prefix", OtherApp` | Copies another Road class's routes and filters under a prefix at boot |
+| `before(prefix = nil) { }`, `after(prefix = nil) { }` | Filters, in declaration order, for every request under the prefix (all requests without one), including 404s |
+| `not_found { }` | Runs for unmatched paths and `not_found!`; the status is already 404 |
+| `error { \|e\| }` | Runs when a route or filter raises a `StandardError`; the response was reset and the status is 500. The error is logged to stderr first |
+
+Unknown paths answer 404. A known path with another method answers 405 with `Allow`.
+`HEAD` uses the `GET` route when there is no `HEAD` route, and sends no body.
+
+### Request helpers
+
+| Helper | Returns |
+| --- | --- |
+| `params` | Path captures, then urlencoded form fields, then query fields, merged into one `Hash[String, String]`; path wins |
+| `query`, `form` | Query string and urlencoded body, parsed on first use |
+| `json_body` | `JSON.parse` of the body; malformed JSON halts with 400 |
+| `body` | Raw body String |
+| `header(name)` | Request header, case-insensitive, or nil |
+| `cookie(name)`, `cookies` | Request cookies, parsed on first use |
+| `path`, `request_method` | As received |
+| `req` | The `Road::Request` itself |
+
+### Response helpers
+
+| Helper | Effect |
+| --- | --- |
+| `text(s)`, `html(s)` | Body with `text/plain` / `text/html; charset=utf-8` |
+| `json(value)` | A String is sent as encoded JSON; a Hash or Array is encoded with `JSON.generate` |
+| `status(code)` | Sets the status |
+| `content_type(type)`, `set_header(name, value)` | Response headers (names are lowercased) |
+| `set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)` | Adds a `set-cookie` line; the value is percent-encoded |
+| `delete_cookie(name, path: "/")` | Expires a cookie |
+| `halt(status = nil, body = nil)` | Stops the route or filter at once; the response is sent as it stands (after filters still run) |
+| `redirect(location, status = 302)` | Sets `location` and halts |
+| `not_found!` | Halts into the `not_found` handler |
+| `res` | The `Road::Response` itself |
+
+`halt` and `redirect` are exceptions (`Road::Halt < Exception`, so `rescue => e` in app
+code does not swallow them). They cost an exception only on the requests that use them.
+
+## Inventory: Sinatra and Roda against Road
+
+Classification: **must** is implemented now; **should** is next, in the planned order;
+**later** waits for an app that needs it; **never** cannot be built the Sinatra/Roda way
+on Spinel, and the table says what Road does instead.
+
+### Routing
+
+| Feature | Sinatra | Roda | Road | Notes |
+| --- | --- | --- | --- | --- |
+| Verb routes | `get "/x" do` | `r.get "x" do` | **must** (done) | All seven verbs |
+| Named params | `:id` | `String` / `:id` matcher | **must** (done) | Captures are block args |
+| Splat | `*` anywhere | `r.remaining_path` | **must** (done) | Trailing `*name` only |
+| Nested / branch routing | — | `r.on`, `r.is` | **must** (`on`) | Resolved at boot into the segment tree, so it costs nothing per request. Code between branches (Roda's "load the post once for all sub-routes") is done with `before ":id"`-style filters or a helper |
+| Mount sub-apps | `use`/`map` | `r.run App` | **must** (`mount`) | Routes and filters copied at boot; the mounted app's `not_found`/`error` handlers are not used |
+| HEAD from GET | yes | `head` plugin | **must** (done) | |
+| 404 / 405 + Allow | 404 only | `not_allowed` plugin | **must** (done) | |
+| Typed constraints (`Integer`, regex) | regex, `mustermann` | `Integer` matcher | **should** | Planned as typed segments, `:id(int)`, checked in the tree so a non-number falls through to 404. Arbitrary regexps per segment: later |
+| Optional segments, `.format` | yes | yes | later | |
+| Regexp routes | yes | yes | never | Patterns are segment literals so the router stays a precomputed tree; use `*rest` and parse |
+| `pass` to the next route | yes | — | later | |
+| Named routes / path helpers | — | `path` plugin | should | Generated `def self.post_path(id)` methods, not runtime `define_method` |
+
+### Request and response
+
+| Feature | Sinatra | Roda | Road | Notes |
+| --- | --- | --- | --- | --- |
+| `params` merged | yes | `r.params` | **must** | String values only. Nested `a[b]=` / arrays: later |
+| Query, form, raw body | yes | yes | **must** (done) | |
+| JSON body | `JSON.parse(request.body.read)` | `json_parser` plugin | **must** (`json_body`) | |
+| JSON response | `json` (sinatra-contrib) | `json` plugin | **must** | |
+| Headers in / out | `request.env`, `headers` | `r.env`, `response[]` | **must** | |
+| Status, content type | `status`, `content_type` | `response.status=` | **must** | |
+| Redirect | halts | halts | **must** | |
+| `halt` | `throw :halt` | `r.halt` | **must** | Exception, not `throw` |
+| Cookies | `request.cookies`, `response.set_cookie` | `cookies` plugin | **must** | |
+| Multipart / file uploads | yes | yes | should | Needs a multipart parser; the server already caps bodies |
+| `send_file`, attachment | yes | `sinatra_helpers` | should | |
+| Client IP, `X-Forwarded-For`, `ssl?` | yes | yes | should | Behind a proxy only, configured explicitly |
+| Content negotiation (`provides`, `Accept`) | yes | `type_routing` | later | |
+| ETag / Last-Modified / caching helpers | yes | `caching` | later | |
+
+### Hooks and errors
+
+| Feature | Sinatra | Roda | Road | Notes |
+| --- | --- | --- | --- | --- |
+| before / after filters | yes, with patterns | `hooks` plugin | **must** | Prefix-scoped, not pattern-scoped |
+| `not_found` handler | yes | `not_found` plugin | **must** | |
+| `error` handler | per class or status | `error_handler` plugin | **must** | One handler; `case e` inside it for per-class handling. Per-class registration: later |
+
+### Sessions, assets, views
+
+| Feature | Sinatra | Roda | Road | Notes |
+| --- | --- | --- | --- | --- |
+| Signed cookie sessions | `enable :sessions` | `sessions` plugin | should | Needs HMAC-SHA256. OpenSSL is a C extension Spinel cannot load; the plan is a small FFI call to the system libcrypto (as `Road::SQLite` does for libsqlite3), with a pure-Ruby fallback on CRuby |
+| CSRF protection | rack-protection | `route_csrf` | should | After sessions |
+| Flash messages | sinatra-flash | `flash` | later | After sessions |
+| Static files from `public/` | yes | `public` plugin | should | `static "/assets", "public"`, read through the server's own file I/O. In production a proxy or CDN usually serves them |
+| Templates | ERB/Haml via Tilt | `render` via Tilt | should (precompiled) | Tilt evaluates templates at runtime with `binding`, which Spinel refuses. Road compiles `.erb` files to plain Ruby view methods at build time (`road build`). Today views are Ruby methods returning Strings, as in `examples/board/views` |
+| Layouts | yes | yes | should | With precompiled templates |
+| Escaping | `Rack::Utils.escape_html` | `h` plugin | **must** (done) | `Road.h` |
+
+### Streaming, app structure, configuration
+
+| Feature | Sinatra | Roda | Road | Notes |
+| --- | --- | --- | --- | --- |
+| Streaming / SSE | `stream` | `streaming` | later | The event loop writes whole responses today; SSE needs the loop to keep a connection open and write to it later |
+| WebSockets | extensions | `websockets` | later | Same |
+| Rack middleware (`use`) | yes | yes | never natively | The native server has no Rack env. Filters cover what middleware does in small apps. On CRuby a `config.ru` may still wrap `Road.call` for development tools |
+| Settings (`set :x, 1`, `settings.x`) | yes | `opts` | never | Accessors would be defined at runtime. Use constants and `ENV` |
+| `helpers do ... end` | yes | `class_eval` blocks | never | Write class methods, or `class << self; include Helpers; end` |
+| Plugin system | extensions | `plugin :x` (runtime `extend`) | never | Features are files you `require` and modules you include by name |
+| Configure blocks per environment | `configure :production` | — | never | `ENV` checks in plain Ruby |
+| Code reload in development | sinatra-reloader | `rerun` | later | `road server` on CRuby |
+| Logging | `logger` | `common_logger` | should | A structured line per request with a request id, outside the hot path when off |
+
+## Refusals that shaped the API
+
+Spinel `300660eb1` refuses each of these; reproducers live in the local research notes
+(`probes/frameworks/repro`), run with `SPINEL_ROOT=... ./run`:
+
+| Shape | Who uses it | Spinel says |
+| --- | --- | --- |
+| `instance_eval(&stored_block)` | Sinatra routes, Cuba, Syro | `unsupported call: ... CallNode` for the helper called inside the block |
+| `define_method(name, &block)` with a non-literal block | Sinatra route compilation, Roda plugins | `Module#define_method with & of a block or Proc that is not a literal` |
+| `Class.new(parent)` + `const_set` | Roda's per-app request/response classes | `const_set can only re-assign a constant the program already defines` |
+| `DelegateClass(...)` superclass | Rack, Sinatra | `unsupported superclass expression` |
+| `binding` | Tilt, ERB#result, Rack::Builder | `undefined local variable or method 'binding'` |
+
+The shapes Road uses instead, each checked on the same revision:
+
+- class-body blocks that call inherited class methods (the Sinatra look above);
+- a block-yielding class method run at boot (`on`, nested `on`);
+- stored blocks called with `call(*captures)`;
+- keyword arguments with defaults (`set_cookie`);
+- a custom exception class carrying state (`halt`);
+- `JSON.parse` / `JSON.generate` of Hashes and Arrays.
+
+## Performance
+
+The segment tree does all matching; nesting and mounting only change which patterns
+are added at boot. Per request, the new API adds two writes (the context), and one
+empty-array check each for before and after filters. Measured with
+`probes/snails_compare/cpu_bench`, 1 worker, 32 connections (see the PR and
+`docs/snails-comparison.md` for the numbers before and after).
