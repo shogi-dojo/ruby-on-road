@@ -14,7 +14,11 @@ require "optparse"
 require_relative "../tools/staging"
 
 ROOT = File.expand_path("..", __dir__)
-SPINEL_REV = File.read(File.join(ROOT, "bin/probe"))[/^REV = "(\h{40})"/, 1] or abort "no REV in bin/probe"
+require_relative "../lib/road/version"
+SPINEL_REV = Road::SPINEL
+# road/sqlite's spin-off gem, from this bundle; synced to the host as spin-off/lib.
+SPINOFF_LIB = IO.popen(["bundle", "exec", "ruby", "-e", 'print Gem::Specification.find_by_name("spin-off").full_gem_path'],
+                       chdir: ROOT, &:read).to_s.strip.then { |dir| dir.empty? ? abort("bundle install first: no spin-off gem") : "#{dir}/lib/" }
 SPINEL_REPO = "https://github.com/matz/spinel.git"
 DEPS = %w[build-essential git curl pkg-config libsqlite3-dev rsync ruby].freeze # ruby: Spinel's make runs generators
 
@@ -47,7 +51,7 @@ prepare = <<~SH
       exit 1
     fi
   fi
-  mkdir -p /opt/road/bin /opt/road/src
+  mkdir -p /opt/road/bin /opt/road/src/spin-off
   if [ ! -d /opt/road/spinel/.git ]; then git clone --quiet #{SPINEL_REPO} /opt/road/spinel; fi
   cd /opt/road/spinel
   if [ "$(git rev-parse HEAD)" != "#{SPINEL_REV}" ] || ! ./bin/spinel --version 2>/dev/null | grep -q "#{SPINEL_REV[0, 9]}"; then
@@ -61,7 +65,7 @@ SH
 
 build_and_start = <<~SH
   cd /opt/road/src
-  SPINEL_ROOT=/opt/road/spinel nice -n 19 ruby bin/road-build examples/board/bin/server.rb -o /opt/road/bin/board-server --timeout 900
+  SPINEL_ROOT=/opt/road/spinel nice -n 19 ruby bin/road-build examples/board/bin/server.rb -I spin-off/lib -o /opt/road/bin/board-server --timeout 900
   printf '%s' #{Shellwords.escape(unit)} > /etc/systemd/system/road-board.service
   systemctl daemon-reload
   #{opts[:allow_from] ? "if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow from #{opts[:allow_from]} to any port #{opts[:port]} proto tcp; echo '#{opts[:allow_from]} #{opts[:port]}' >> /opt/road/ufw-allowed; fi" : "true"}
@@ -77,7 +81,8 @@ env = Staging.read_env
 Staging.check_target!(env)
 ssh = Staging.ssh(env)
 sync = ["rsync", "-az", "--delete", "-e", ssh[0..-2].join(" "), "--relative",
-        "./lib/", "./vendor/spinoff/lib/", "./examples/board/", "./bin/road-build", "./bin/probe", "#{ssh[-1]}:/opt/road/src/"]
+        "./lib/", "./examples/board/", "./bin/road-build", "#{ssh[-1]}:/opt/road/src/"]
+sync_spinoff = ["rsync", "-az", "--delete", "-e", ssh[0..-2].join(" "), SPINOFF_LIB, "#{ssh[-1]}:/opt/road/src/spin-off/lib/"]
 
 if opts[:dry_run]
   puts "# guard\n#{ssh.join(" ")} #{env["GUARD"]}"
@@ -90,5 +95,6 @@ end
 Staging.guard!(env)
 Staging.run_script(env, prepare) or abort "preparing the host failed"
 Dir.chdir(ROOT) { system(*sync) or abort "rsync failed" }
+system(*sync_spinoff) or abort "rsync of spin-off failed"
 Staging.run_script(env, build_and_start) or abort "build or start failed; see: #{ssh.join(" ")} journalctl -u road-board"
 puts "road-board is running on #{env["SSH_HOST"]} at #{opts[:bind]}:#{opts[:port]}"

@@ -6,4 +6,7 @@
 # release in CHANGELOG.md and cut it with bin/release, which tags vX.Y.Z.
 class Road
   VERSION = "0.2.0"
+  # The Spinel revision this release is verified on: bin/probe tests against it and
+  # bin/road-build refuses any other.
+  SPINEL = "b0c011c47541828faf858112f08b6c598ca5b2b8"
 end

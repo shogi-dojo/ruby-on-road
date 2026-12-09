@@ -69,9 +69,9 @@ bumps MINOR (0.2.0 -> 0.3.0) and anything else PATCH; from 1.0.0 breaking change
 - After that PR merges, on main: `bin/release --tag` tags `v0.3.0` and pushes the tag.
 - `bin/probe` fails its `meta/version` check when `Road::VERSION` is not the newest release
   in CHANGELOG.md.
-- Apps depend on a tag, never on main: `git submodule add` then `git -C vendor/road checkout v0.2.0`.
-- Road itself pins `vendor/spinoff` to a Spinoff tag (`git -C vendor/spinoff checkout v0.2.0`, then commit
-  the submodule), not to Spinoff's main; bumping it is a Changed line in the CHANGELOG.
+- Apps depend on a released gem (`gem "road", "~> 0.2"`), never on main.
+- `Road::SPINEL` in lib/road/version.rb is the Spinel revision a release is verified on;
+  moving it is a Changed line in the CHANGELOG.
 
 ## Requirements
 
@@ -82,8 +82,7 @@ bumps MINOR (0.2.0 -> 0.3.0) and anything else PATCH; from 1.0.0 breaking change
 
 ## Verify
 
-    git submodule update --init   # vendor/spinoff: Road::SQLite comes from Spinoff
-    bundle install
+    bundle install                # includes the spin-off gem, which Road::SQLite comes from
     SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
 
 `bin/probe` checks the pinned compiler, then runs each parity probe (`probes/road`, `probes/server`, `probes/road_sqlite.rb`, `examples/board/probe.rb`) on CRuby, compiles it natively within a 30-second budget, and requires the native output to equal the CRuby output byte for byte. It exits nonzero when any check fails. Raw logs and binaries live in `build/`.

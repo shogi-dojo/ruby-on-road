@@ -13,6 +13,7 @@
 require "json"
 require "pathname"
 require "rbconfig"
+require_relative "../lib/road/version"
 
 EDGE = !ARGV.delete("--edge").nil?
 ROOT = Pathname(__dir__).parent.expand_path
@@ -22,7 +23,7 @@ SPIN = if EDGE
 else
   Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
 end
-REV = "b0c011c47541828faf858112f08b6c598ca5b2b8"
+REV = Road::SPINEL # lib/road/version.rb
 EDGE_BRANCH = "master"
 EDGE_BUILD_SECONDS = 1200
 COMPILE_SECONDS = 30
@@ -75,7 +76,13 @@ def verify(args, name, expected, env = {}, timeout = 60)
   result
 end
 
-def compile_probe(source, name, flags = ["--strict-require"])
+# road/sqlite requires "spinoff/sqlite" from the spin-off gem (Gemfile); spinel finds it
+# through -I, as bin/road-build does for apps.
+def spinoff_lib
+  @spinoff_lib ||= capture("bundle", "exec", "ruby", "-e", 'print Gem::Specification.find_by_name("spin-off").full_gem_path') + "/lib"
+end
+
+def compile_probe(source, name, flags = ["--strict-require", "-I", ROOT / "lib", "-I", spinoff_lib])
   binary = OUT / name
   args = [SPIN / "bin/spinel", *flags, source, "-o", binary]
   [binary, run(args, OUT / "#{name}.build.log", COMPILE_SECONDS)]

@@ -38,8 +38,8 @@ a gem. `examples/board/bin/server.rb` is the worked example. Its `migrate` runs 
 board's own `CREATE TABLE IF NOT EXISTS` and seed for now. `Spinoff::Migrator.run(db,
 migrations)` is being built in Spinoff (branch `feat/sequel-parity`). It keeps Sequel's
 `schema_info` table, so a database Sequel migrated carries on where it stopped. The
-example above is written against that API and works once Spinoff's PR lands and
-`vendor/spinoff` is bumped to it; this PR does not bump it.
+example above is written against that API and works with spin-off 0.2 (the gem's
+`require "spinoff"`).
 
 Build it with the pinned Spinel:
 

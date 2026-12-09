@@ -62,8 +62,11 @@ Apps need `bin/server.rb migrate` before `serve` (the board unit runs it in `Exe
 
 - HEAD answers from the GET route without a body; more status texts.
 - `Road::Server` takes `MAX_BODY` (bytes, default 64 KiB) from the environment.
-- `Road::SQLite` is now Spinoff's SQLite connection, vendored as a submodule in
-  `vendor/spinoff`; Road no longer keeps its own copy.
+- `Road::SQLite` is now Spinoff's SQLite connection from the optional `spin-off` gem
+  (`require "spinoff/sqlite"`; add `gem "spin-off", "~> 0.2"` to use `road/sqlite`); Road
+  no longer keeps its own copy.
+- Road ships as the gem `road` (`road.gemspec`, MIT), with `road-build` as its executable.
+  `Road::SPINEL` names the Spinel revision a release is verified on.
 - Verified on Spinel master `b0c011c47` (was `300660eb1`), which fixes `case x when CONST`
   across namespaces.
 

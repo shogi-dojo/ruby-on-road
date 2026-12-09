@@ -1,4 +1,4 @@
-# Road::SQLite is Spinoff's SQLite connection (vendor/spinoff/lib/spinoff/sqlite.rb),
+# Road::SQLite is Spinoff's SQLite connection (the spin-off gem's spinoff/sqlite.rb),
 # one API on both runtimes: FFI to libsqlite3 natively, the sqlite3 gem on CRuby.
 #
 #   db = Road::SQLite.new("app.sqlite3")
@@ -17,9 +17,11 @@
 # read snapshot. Spinoff's README covers the details. A failing call raises
 # Road::SQLiteError (Spinoff::SQLiteError) with SQLite's message.
 #
-# For Sequel-style queries on the same connection, require "spinoff" from the same
-# vendored checkout and use Spinoff::Database.
-require_relative "../../vendor/spinoff/lib/spinoff/sqlite"
+# Needs the spin-off gem (gem "spin-off", "~> 0.2"; Road itself does not depend on it).
+# A native build finds it through spinel -I, which bin/road-build adds. For
+# Sequel-style queries on the same connection, require "spinoff" and use
+# Spinoff::Database.
+require "spinoff/sqlite"
 
 class Road
   SQLite = Spinoff::SQLite
