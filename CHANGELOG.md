@@ -5,7 +5,7 @@ Road follows [Semantic Versioning](https://semver.org). The version lives in
 1.0.0 a minor release may break the app-facing API; from 1.0.0 only a major release may.
 
 Every PR adds its lines under Unreleased. `bin/release X.Y.Z` turns Unreleased into a
-release (see [README.md](README.md#versioning-and-releases)), and `bin/probe` fails when
+release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/probe` fails when
 `Road::VERSION` and the newest release here disagree.
 
 ## [Unreleased]

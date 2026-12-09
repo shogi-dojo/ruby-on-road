@@ -1,0 +1,106 @@
+# Getting Started
+
+## Install
+
+Road needs Ruby 3.3 or newer. Add it to the app's Gemfile:
+
+```ruby
+gem "road", "~> 0.2"
+gem "spin-off", "~> 0.2" # only if the app uses Road::SQLite or Spinoff datasets
+```
+
+For native builds, build Spinel from the commit in `Road::SPINEL` (lib/road/version.rb),
+following its README, and set `SPINEL_ROOT` to that checkout. `road-build` refuses any
+other revision, because that is the one each Road release is verified on.
+
+## A first app
+
+```ruby
+# app.rb
+require "road"
+
+class App < Road
+  default_headers "x-content-type-options" => "nosniff"
+  log_requests                                 # GET /hello/Ada 200 0.120ms
+
+  get "/hello/:name" do |name|
+    text "Hello, #{name}!"
+  end
+
+  on "/api" do
+    get "/posts/:id(int)" do |id|              # id is an Integer
+      halt 404, {error: "not_found"} unless id == 1
+      {id: id, title: "First post"}            # returned Hashes are JSON
+    end
+
+    post "/photos" do
+      photo = upload("photo") or halt 422, {error: "photo is required"}
+      photo.save_as("uploads/#{photo.filename}") # big files stream through temp files
+      status 201
+      {saved: photo.filename, bytes: photo.size}
+    end
+  end
+
+  not_found { {error: "Not found"} }
+  error { |e| {error: "Internal server error"} }
+end
+```
+
+Route blocks are written in the class body, so the helpers (`params`, `json_body`,
+`header`, `text`, `json`, `status`, `halt`, `redirect`...) are class methods that act on
+the request in flight. [road-api.md](road-api.md) lists them all.
+
+## Run it on CRuby
+
+```ruby
+# config.ru
+require_relative "app"
+run App
+```
+
+```sh
+bundle exec rackup -p 4593
+curl http://127.0.0.1:4593/hello/Ada
+```
+
+Run one thread per process (`puma -t 1:1`, `iodine -t 1`, or any forking server): Road
+keeps the request in flight in one place per process, as its native server does.
+
+## Build the native binary
+
+The entry file is the app's whole program. `migrate` brings the database up to date and
+exits; `serve` (the default) serves until SIGTERM:
+
+```ruby
+# server.rb
+require_relative "app"
+require "road/server"
+
+case ARGV.empty? ? "serve" : ARGV[0]
+when "migrate" then nil                        # e.g. Spinoff::Migrator.run(db, MIGRATIONS)
+when "serve" then Road::Server.from_env(App.handler).run
+else
+  $stderr.puts "usage: app [migrate|serve]"
+  exit 2
+end
+```
+
+```sh
+SPINEL_ROOT=~/spinel bundle exec road-build server.rb -o build/app
+build/app migrate
+PORT=8080 WORKERS=1 MAX_BODY=10485760 build/app
+```
+
+The server reads `BIND` (127.0.0.1), `PORT`, `WORKERS` (1), `IDLE_TIMEOUT` (10 s),
+`MAX_BODY` (64 KiB) and `SPOOL_AT` (1 MiB) from the environment. Keep a buffering proxy
+such as nginx in front of it; [deploy-many-apps.md](deploy-many-apps.md) has the systemd
+unit and the rest of the deploy.
+
+## What Spinel needs from app code
+
+Road follows Spinel's compiler contract, and app code compiled with it must too: literal
+`require`s, no `define_method`, `method_missing`, `instance_exec` or computed `send`, and
+blocks kept in plain instance variables of concrete classes. Methods with the same name
+are typed together across classes, so give methods that take different kinds of
+arguments different names. [blueprint.md](blueprint.md#compiler-contract-spinel-rules-road-enforces)
+has the full list.
