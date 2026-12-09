@@ -1,6 +1,0 @@
-# Benchmark bundle: same hello app on each router, hosted by Iodine.
-source "https://rubygems.org"
-gem "rack", "3.2.9"
-gem "roda", git: "https://github.com/shogi-dojo/roda.git", ref: "a1bcaf4c4816267603d009d65ce9a4f3296b71d3"
-gem "cuba", "4.0.3"
-gem "iodine", "0.8.7"

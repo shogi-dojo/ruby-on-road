@@ -1,11 +1,16 @@
 # frozen_string_literal: true
 
 require "stringio"
-require_relative "lib/road"
+require_relative "../../lib/road"
 
 class ProbeApp < Road
   get "/" do |_req, res|
     res.text "root"
+  end
+
+  get "/boom" do |_req, res|
+    res["x-echo"] = "set before the error"
+    raise ArgumentError, "boom"
   end
 
   get "/hello/:name" do |_req, res, name|
@@ -50,7 +55,7 @@ class ProbeApp < Road
   # 4+ parameters (no 3-param cap)
   get "/org/:org/team/:team/repo/:repo/pr/:pr/file/:file" do |req, res|
     p = req.params
-    res.text "5p:#{p[0]}/#{p[1]}/#{p[2]}/#{p[3]}/#{p[4]} named=#{req.param("org")}:#{req.param("file")}"
+    res.text "5p:#{p["org"]}/#{p["team"]}/#{p["repo"]}/#{p["pr"]}/#{p["file"]} named=#{req.param("org")}:#{req.param("file")}"
   end
 
   # Trailing slash distinction
@@ -69,6 +74,18 @@ class ProbeApp < Road
 
   get "/files/*path" do |req, res, path|
     res.text "splat:#{path} named=#{req.param("path")}"
+  end
+
+  # Form, HTML and JSON helpers; x-echo reports the content type set by the helper.
+  post "/form" do |req, res|
+    f = req.form
+    res.html "<h1>#{Road.h(f["title"])}</h1><p>#{Road.h(f["body"])}</p><i>#{f.size}</i>"
+    res["x-echo"] = res["content-type"]
+  end
+
+  get "/api/item/:id" do |_req, res, id|
+    res.json "{\"id\":#{id.to_i},\"name\":\"#{Road.h("a&b")}\"}"
+    res["x-echo"] = res["content-type"]
   end
 end
 
@@ -130,3 +147,16 @@ show_serve("tree GET /files/latest (static over splat)", "GET", "/files/latest")
 show_serve("tree GET /files/a/b/c.txt (splat)", "GET", "/files/a/b/c.txt")
 show_serve("tree GET /files/ (empty splat)", "GET", "/files/")
 show_rack("rack 5 params", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/org/g/team/t/repo/r/pr/9/file/a.rb", "QUERY_STRING" => ""})
+
+# Percent-encoded UTF-8 decodes to valid UTF-8 that joins with UTF-8 literals.
+show_serve("query GET /greet UTF-8", "GET", "/greet", "greeting=%C3%9Cber&name=caf%C3%A9+%E2%9C%93")
+
+# Helpers: urlencoded form with escaping and UTF-8, raw UTF-8 bytes, empty body, JSON.
+show_serve("form POST /form", "POST", "/form", "", "Content-Type: application/x-www-form-urlencoded",
+  "title=%3Cscript%3Ealert(1)%3C%2Fscript%3E&body=Tom+%26+%22Jerry%22+%C3%9C+it%27s")
+show_serve("form POST /form raw UTF-8", "POST", "/form", "", "", "title=café".b + "&body=&flag")
+show_serve("form POST /form empty", "POST", "/form", "", "", "")
+show_serve("json GET /api/item/7", "GET", "/api/item/7")
+show_rack("rack POST /form", {"REQUEST_METHOD" => "POST", "PATH_INFO" => "/form", "QUERY_STRING" => "", "rack.input" => StringIO.new("title=a%3Cb&body=x+y")})
+show_serve("serve GET /boom (action raises)", "GET", "/boom")
+puts "version: #{Road::VERSION} semver=#{Road::VERSION.match?(/\A\d+\.\d+\.\d+\z/)}"

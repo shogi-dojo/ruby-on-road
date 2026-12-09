@@ -1,0 +1,248 @@
+# Socket transports for Road::Server. The event loop works on integer file
+# descriptors and calls only these:
+#
+#   t.listen(server)     # the TCPServer every worker shares
+#   t.wait(seconds)      # => Array of ready fds (the listener's included), empty on timeout
+#   t.accept             # => a new client fd, or -1 when none is pending
+#   t.read(fd)           # => String of bytes read, "" when none yet, nil when the peer closed
+#   t.write(fd, str)     # => true when every byte went out
+#   t.close(fd)
+#
+# Native builds use NativeTransport: epoll on Linux, kqueue on macOS and the BSDs,
+# and raw accept/read/send on nonblocking descriptors, through a C fragment
+# compiled into the binary. A connection costs its descriptor and nothing else:
+# Spinel's IO objects keep a 16 KB read buffer and a stdio FILE per socket, which
+# at 12,000 keep-alive connections was over 200 MB (docs/server-poc.md).
+# A wake costs O(ready sockets), where IO.select costs O(open sockets).
+#
+# CRuby uses SelectTransport: TCPSocket objects and IO.select, fine for development.
+class Road
+  class SelectTransport
+    def initialize
+      @server = nil
+      @ios = {}
+    end
+
+    def listen(server)
+      @server = server
+      @ios[server.fileno] = server
+    end
+
+    def wait(timeout)
+      ready = IO.select(@ios.values, nil, nil, timeout)
+      ready.nil? ? [] : ready[0].map(&:fileno)
+    end
+
+    def accept
+      sock = @server.accept_nonblock(exception: false)
+      return -1 if sock == :wait_readable
+      @ios[sock.fileno] = sock
+      sock.fileno
+    end
+
+    def read(fd)
+      @ios[fd].read_nonblock(16384, exception: false).then { |r| r == :wait_readable ? "" : r }
+    rescue SystemCallError, IOError
+      nil
+    end
+
+    def write(fd, str)
+      @ios[fd].write(str)
+      true
+    rescue SystemCallError, IOError
+      false
+    end
+
+    def close(fd)
+      io = @ios.delete(fd)
+      io.close rescue nil if io
+    end
+  end
+end
+
+if RUBY_ENGINE == "spinel"
+  module RoadNet
+    ffi_source <<~C
+      #include <errno.h>
+      #include <fcntl.h>
+      #include <poll.h>
+      #include <time.h>
+      #include <unistd.h>
+      #include <sys/types.h>
+      #include <sys/socket.h>
+      #include <netinet/in.h>
+      #include <netinet/tcp.h>
+      #define ROAD_MAX_EVENTS 512
+      #define ROAD_READ_SIZE 16384
+      static char road_read_buf[ROAD_READ_SIZE + 1];
+      static int road_read_state; /* 1 bytes, 0 none yet, -1 closed or failed */
+
+      static void road_nonblock(int fd) {
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+      }
+
+      /* Bytes from fd: the String is built from sp_ffi_bin_len. road_read_status
+         tells "nothing yet" (EAGAIN) apart from a closed or failed connection. */
+      const char *road_read(int fd) {
+        ssize_t n;
+        do { n = read(fd, road_read_buf, ROAD_READ_SIZE); } while (n < 0 && errno == EINTR);
+        if (n > 0) { road_read_state = 1; sp_ffi_bin_len = (int)n; road_read_buf[n] = 0; return road_read_buf; }
+        road_read_state = (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) ? 0 : -1;
+        sp_ffi_bin_len = 0;
+        road_read_buf[0] = 0;
+        return road_read_buf;
+      }
+      int road_read_status(void) { return road_read_state; }
+
+      /* Writes every byte, waiting up to 5 s per stall for a slow reader, as the
+         blocking IO#write did. Returns 1 when all went out. */
+      int road_write(int fd, const char *buf, long len) {
+        long off = 0;
+        while (off < len) {
+      #ifdef MSG_NOSIGNAL
+          ssize_t n = send(fd, buf + off, (size_t)(len - off), MSG_NOSIGNAL);
+      #else
+          ssize_t n = send(fd, buf + off, (size_t)(len - off), 0);
+      #endif
+          if (n > 0) { off += n; continue; }
+          if (n < 0 && errno == EINTR) continue;
+          if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd p; p.fd = fd; p.events = POLLOUT; p.revents = 0;
+            if (poll(&p, 1, 5000) > 0) continue;
+          }
+          return 0;
+        }
+        return 1;
+      }
+
+      int road_close(int fd) { return close(fd); }
+
+      static void road_client_opts(int fd) {
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+      #ifdef SO_NOSIGPIPE
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+      #endif
+      }
+
+      #ifdef __linux__
+      #include <sys/epoll.h>
+      /* glibc declares accept4 only under _GNU_SOURCE, and Spinel's runtime
+         header has included <sys/socket.h> before this fragment. */
+      extern int accept4(int, struct sockaddr *, socklen_t *, int);
+      static struct epoll_event road_events[ROAD_MAX_EVENTS];
+      int road_poll_open(void) { return epoll_create1(EPOLL_CLOEXEC); }
+      /* exclusive: wake one of the processes sharing a listener, not all of them. */
+      int road_poll_add(int set, int fd, int exclusive) {
+        struct epoll_event e;
+        e.events = EPOLLIN | (exclusive ? EPOLLEXCLUSIVE : 0);
+        e.data.u64 = 0;
+        e.data.fd = fd;
+        return epoll_ctl(set, EPOLL_CTL_ADD, fd, &e);
+      }
+      int road_poll_wait(int set, int ms) {
+        int n = epoll_wait(set, road_events, ROAD_MAX_EVENTS, ms);
+        return n < 0 ? 0 : n;   /* a signal wakes the loop so traps run */
+      }
+      int road_poll_fd(int i) { return road_events[i].data.fd; }
+      int road_accept(int lfd) {
+        int fd;
+        do { fd = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC); } while (fd < 0 && errno == EINTR);
+        if (fd >= 0) road_client_opts(fd);
+        return fd;
+      }
+      #else
+      #include <sys/event.h>
+      static struct kevent road_events[ROAD_MAX_EVENTS];
+      int road_poll_open(void) { return kqueue(); }
+      int road_poll_add(int set, int fd, int exclusive) {
+        struct kevent k;
+        (void)exclusive;
+        EV_SET(&k, fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+        return kevent(set, &k, 1, NULL, 0, NULL);
+      }
+      int road_poll_wait(int set, int ms) {
+        struct timespec ts;
+        ts.tv_sec = ms / 1000;
+        ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+        int n = kevent(set, NULL, 0, road_events, ROAD_MAX_EVENTS, &ts);
+        return n < 0 ? 0 : n;
+      }
+      int road_poll_fd(int i) { return (int)road_events[i].ident; }
+      int road_accept(int lfd) {
+        int fd;
+        do { fd = accept(lfd, NULL, NULL); } while (fd < 0 && errno == EINTR);
+        if (fd >= 0) {
+          road_nonblock(fd);
+          fcntl(fd, F_SETFD, FD_CLOEXEC);
+          road_client_opts(fd);
+        }
+        return fd;
+      }
+      #endif
+      /* The shared listener goes nonblocking: a worker woken with another one
+         gets EAGAIN from accept instead of blocking its loop. */
+      int road_listen(int lfd) { road_nonblock(lfd); return 0; }
+    C
+    ffi_func :road_listen, [:int], :int
+    ffi_func :road_accept, [:int], :int
+    ffi_func :road_read, [:int], :binstr
+    ffi_func :road_read_status, [], :int
+    ffi_func :road_write, [:int, :binstr, :long], :int
+    ffi_func :road_close, [:int], :int
+    ffi_func :road_poll_open, [], :int
+    ffi_func :road_poll_add, [:int, :int, :int], :int
+    ffi_func :road_poll_wait, [:int, :int], :int
+    ffi_func :road_poll_fd, [:int], :int
+  end
+
+  class Road
+    class NativeTransport
+      def initialize
+        @set = RoadNet.road_poll_open
+        @listener = -1
+        @ready = []
+      end
+
+      def listen(server)
+        @listener = server.fileno
+        RoadNet.road_listen(@listener)
+        RoadNet.road_poll_add(@set, @listener, 1)
+      end
+
+      def wait(timeout)
+        n = RoadNet.road_poll_wait(@set, (timeout * 1000).to_i)
+        @ready.clear
+        i = 0
+        while i < n
+          @ready << RoadNet.road_poll_fd(i)
+          i += 1
+        end
+        @ready
+      end
+
+      def accept
+        fd = RoadNet.road_accept(@listener)
+        RoadNet.road_poll_add(@set, fd, 0) if fd >= 0
+        fd
+      end
+
+      def read(fd)
+        chunk = RoadNet.road_read(fd)
+        status = RoadNet.road_read_status
+        return nil if status < 0
+        status == 0 ? "" : chunk
+      end
+
+      def write(fd, str)
+        RoadNet.road_write(fd, str, str.bytesize) == 1
+      end
+
+      # close(2) also drops the descriptor from the epoll/kqueue set.
+      def close(fd)
+        RoadNet.road_close(fd)
+      end
+    end
+  end
+end

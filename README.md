@@ -1,70 +1,86 @@
 # Ruby on Road
 
-A blueprint for a modular Ruby web framework built on Roda and Sequel. Develop and test the app on CRuby. Compile its production entry point with Spinel when the app's exercised paths pass the same checks.
+Road is a Ruby web framework that agents drive from the command line. It aims to be as easy as Rails, and as plain and fast as Roda. Develop and test on CRuby. For staging and production, [Spinel](https://github.com/matz/spinel) compiles the same source into one native executable with its own HTTP server.
 
-## Hello example
+- [docs/blueprint.md](docs/blueprint.md) describes where Road is going: principles, the ideas taken from Rails, Hanami and Roda, the `road` CLI contract, the Spinel rules and the milestones.
+- [docs/server-poc.md](docs/server-poc.md) defines milestone M0: a Road + SQLite app load-tested on a 1-vCPU box.
 
-examples/hello/app.rb declares Sinatra-style routes on Roda through its class_level_routing plugin. It needs no database. From the repository root, start it with:
+## What runs today
 
-    bundle exec iodine -w 1 -t 1 -b 127.0.0.1 -p 4567 examples/hello/config.ru
-
-Then `curl -i http://127.0.0.1:4567/hello/Ada` returns `Hello, Ada!`. Any other name changes the greeting, and an unknown path returns 404. Add a route with one more class-level line, for example `get("bye", String) { |name| "Bye, #{name}!" }`. examples/hello/probe.rb issues the same requests directly without a server. bin/probe runs it on CRuby and as a native executable, and checks the app over HTTP.
-
-## Application layout
-
-The proposed generator owns this initial layout. Application code stays ordinary Ruby.
-
-    app.rb                     # explicit boot and Roda routing tree
-    routes/answers.rb          # feature routes, loaded literally by app.rb
-    models/answer.rb           # optional Sequel model
-    db/migrations/001_answers.rb
-    test/answers_test.rb
-    config.ru                  # Rack host, run the app
-    config.nru                 # NeoRack host, run the same app
-    bin/road                   # development commands
-    bin/server.rb              # production build entry
-    spin.toml                  # declares the server target
-    AGENTS.md                  # edit points and verification commands
-
-Open the database explicitly at server startup. A routing-only test can load a Roda app without opening SQLite. For a worked request, GET /answer matches the answers branch, which reads the seeded row from the Sequel answers dataset and returns its value as plain text. Both server entry points load the same boot file. The first executable example lives in the compatibility probes.
-
-## Components and delivery order
-
-1. Verify Roda routing, SQLite via Sequel, Rack hosting and native compilation independently. Pin the compiler and test the compiled executable. Use explicit requires as in japan_dojo_games/jd, shared runtime checks as in jisho/jb, and isolate any future native bindings as in telethon.rb.
-2. Generate the smallest verified app. Keep boot, routing, persistence and development commands separately loadable. Use SQLite locally and qualify PostgreSQL next. Track migrations in source control. If compatibility needs a patch, reduce it to a reproducer before maintaining a public upstream fork. Roda is pinned to [shogi-dojo/roda](https://github.com/shogi-dojo/roda/tree/spinel-compat), whose spinel-compat branch loads only the Rack files Roda uses and defines its header constants literally. Roda's own 2,023 core and plugin specs pass on that branch.
-3. Add a browser profile with Tilt/Erubi rendering, Forme forms, encrypted sessions, CSRF protection and Rodauth. Add assets alongside the first rendered UI.
-4. Introduce mail, background jobs and storage as independently enabled features. Use direct NeoRack event handlers for streaming and evaluate WebSockets and SSE when a feature needs them.
-
-The [Roda–Sequel starter](https://github.com/jeremyevans/roda-sequel-stack) supplies the routing and persistence conventions. [Jeremy Evans's libraries](https://github.com/jeremyevans) cover browser features. [Rails](https://github.com/rails/rails) and [Hanakai](https://hanakai.org/status) inform the component boundaries. [Iodine](https://github.com/boazsegev/iodine) hosts Rack and [NeoRack](https://github.com/boazsegev/neorack) apps. Its C reactor handles network I/O outside CRuby's GVL. Spinel's worker count controls a separate experiment in parallel Ruby computation.
-
-## Proposed CLI contract
-
-| Command | Effect |
+| Path | What it is |
 | --- | --- |
-| road new PATH | Create the layout above inside a new directory. |
-| road generate route NAME | Create routes/NAME.rb and test/NAME_test.rb and insert one literal require into app.rb. |
-| road generate migration NAME | Create db/migrations/NNN_NAME.rb using the next sequence number. |
-| road doctor --json | Print one JSON object with runtime versions and named checks with status and diagnostic fields. |
+| `lib/road.rb` | Road core: segment-tree router, typed `Request`/`Response`, form/HTML/JSON helpers, `Road.serve` for the native path and `Road.call(env)` for Rack on CRuby |
+| `lib/road/server.rb` | `Road::Server`: plain-Ruby HTTP/1.1 event loop that Spinel compiles with no refusals into its single-threaded runtime, scaled by forked workers. Enforces header and body limits and an idle timeout, and exits cleanly on SIGTERM |
+| `lib/road/transport.rb` | Socket transport for the server: epoll/kqueue and raw descriptors through FFI on native builds, `IO.select` and `TCPSocket` on CRuby |
+| `lib/road/version.rb`, `CHANGELOG.md` | `Road::VERSION` (semver) and the release notes |
+| `lib/road/sqlite.rb` | `Road::SQLite`: typed statements over libsqlite3 through FFI on native builds, the sqlite3 gem on CRuby |
+| `examples/board/` | The server PoC app ([docs/server-poc.md](docs/server-poc.md)): Road + SQLite, one source for CRuby and the native binary |
+| `bin/board-load`, `bin/board-deploy`, `bin/board-vps`, `bin/board-mummy` | Stepped k6 load with a verdict for each step, the guarded staging deploy, the temporary load-test VPS and the MummyNG comparison run |
+| `probes/`, `examples/board/probe.rb` | Requests whose CRuby and native outputs must match byte for byte |
 
-Commands are noninteractive. Generator names use lowercase snake case. Preflight all destinations and report conflicting paths before writing. A repeat invocation reports a collision and preserves existing files. Exit 0 indicates success, 1 a collision or failed check, and 2 invalid usage. Generators are planned for the next milestone.
+A Road app:
 
-## Reproduce the probes
+```ruby
+class App < Road
+  get "/hello/:name" do |_req, res, name|
+    res.text "Hello, #{name}!"
+  end
 
-Use Ruby 4.0.10, Bundler 4.1.0, Python 3.9+, a C toolchain and SQLite development headers. Follow the upstream [Spinel build instructions](https://github.com/matz/spinel/tree/719eae49) at commit `719eae492d8d52dd29a8b9767ffb9405f66a9784`. Build the compiler and its runtime packages from that checkout. Set SPINEL_ROOT to its absolute directory (default is a sibling checkout named spinel).
+  post "/echo" do |req, res|
+    res.text req.body
+  end
+end
+```
+
+On CRuby, run it with any Rack server:
+
+    bundle exec iodine -w 1 -t 1 -b 127.0.0.1 -p 4593 probes/road/config.ru
+
+For the native build, the entry file hands the app to `Road::Server`:
+
+```ruby
+require_relative "app"
+require_relative "lib/road/server"
+Road::Server.from_env(App.handler).run   # BIND, PORT, WORKERS, IDLE_TIMEOUT
+```
+
+The board PoC is the worked example:
+
+    $SPINEL_ROOT/bin/spinel --strict-require examples/board/bin/server.rb -o build/board/server
+    BOARD_DB=build/board/board.sqlite3 PORT=8080 build/board/server
+    curl -i http://127.0.0.1:8080/api/posts/1
+
+## Versioning
+
+Road follows [Semantic Versioning](https://semver.org). `Road::VERSION` in [lib/road/version.rb](lib/road/version.rb) is the current version, and [CHANGELOG.md](CHANGELOG.md) records each release. To release, move the Unreleased entries under a new version heading, bump `Road::VERSION` to match, and tag the commit `vX.Y.Z`.
+
+## Requirements
+
+- Ruby 4.0.10 and Bundler 4.1.0, which run the whole toolchain (no Python needed)
+- a C toolchain and SQLite development headers
+- Spinel, built from commit [`300660eb1ca64d84a3a1b954635ab5a5dfb5921f`](https://github.com/matz/spinel/tree/300660eb1) following its build instructions. Build the compiler and its runtime packages from that checkout, then set `SPINEL_ROOT` to its absolute directory. The default is a sibling checkout named `spinel`.
+- optional: `k6` for load tests (`brew install k6`)
+
+## Verify
 
     bundle install
-    bin/probe
+    SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
 
-The JSON report includes compiler and runtime results. Raw logs and binaries live in build/. Compilation has a 30-second budget per fixture. A timeout means the path remains unverified on that machine. Native SQLite uses Spinel's bundled sqlite3 package.
+`bin/probe` checks the pinned compiler, then runs each parity probe (`probes/road`, `probes/server`, `probes/road_sqlite.rb`, `examples/board/probe.rb`) on CRuby, compiles it natively within a 30-second budget, and requires the native output to equal the CRuby output byte for byte. It exits nonzero when any check fails. Raw logs and binaries live in `build/`.
 
-### Server fixtures
+`bin/probe --edge` is the canary: it moves a separate Spinel checkout (`SPINEL_EDGE_ROOT`, default `../spinel-edge`) to upstream `master`, rebuilds it, and runs the same probes into `build/edge/`. It is advisory. A failure there means master broke something Road relies on (reduce it and report upstream before the next Spinel release), and a new pass can mean a workaround is no longer needed. Road releases pin a Spinel release tag; pin a master commit only when Road needs an unreleased fix, and say why here.
 
-Both probes/app/config.ru and probes/app/config.nru run the same booted Roda application on Iodine 0.8.7. The NeoRack configuration also maps /stream directly to an event handler. The HTTP checks cover a database-backed GET, a missing route, POST body echo, content type, and graceful shutdown. The native HTTP control uses the pinned Spinel checkout's WEBrick example. Inspect build/*.server.log for listener and worker diagnostics.
+    git -C /path/to/spinel worktree add --detach ../spinel-edge   # once
+    bin/probe --edge > build/edge/matrix.json
 
-The example uses an in-memory database seeded per worker for repeatability. An application should inject its configured database during boot and apply migrations as a separate command. To add a probe route, edit probes/app/app.rb and place its feature logic under probes/app/routes/. Exercise it through both server configs with bin/probe.
+To check one probe directly, for example Road's:
 
-For the future generated app, Spinel discovers executable targets in bin/*.rb. A minimal spin.toml contains a package name and version, and `spin build server` selects bin/server.rb. The compiled server target remains gated by a passing integrated route and an HTTP transport.
+    ruby probes/road/probe.rb > build/road-ruby.txt
+    $SPINEL_ROOT/bin/spinel --strict-require probes/road/probe.rb -o build/road-probe
+    build/road-probe | diff build/road-ruby.txt -
 
-## Reading the results
+## Working in this repository
 
-See [the measured compatibility matrix](BASELINE.md) for the first run. To keep a new report, redirect the JSON output, for example `bin/probe > report.json`. The command exits nonzero if a CRuby check or a previously verified native SQLite, startup, or CPU check fails. Exploratory compiler failures and timeouts remain visible in the report. Each server binds to loopback and shuts down before the next check begins.
+See [AGENTS.md](AGENTS.md). Add a probe beside each feature, compare its CRuby output with the actual native executable, and record the compiler revision and any refusals.
+
+The earlier spikes (Roda, Sequel, Iodine and other frameworks under Spinel, the static Roda core, the first native HTTP servers and benchmarks, and the compatibility matrix) live in `notes/research/`, which is local and not committed. The conclusions that still matter are in `docs/`.
