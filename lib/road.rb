@@ -200,10 +200,10 @@ class Road
 
     # Adds a set-cookie line. The value is percent-encoded; same_site nil omits it.
     def set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)
-      line = +"#{name}=#{Road.escape(value)}; Path=#{path}"
+      line = +"#{Response.header_safe(name)}=#{Road.escape(value)}; Path=#{Response.header_safe(path)}"
       line << "; Max-Age=#{max_age}" if max_age
       line << "; HttpOnly" if http_only
-      line << "; SameSite=#{same_site}" if same_site
+      line << "; SameSite=#{Response.header_safe(same_site)}" if same_site
       line << "; Secure" if secure
       @cookies << line
       nil
@@ -220,8 +220,14 @@ class Road
       @headers[name.downcase]
     end
 
+    # A name or value with CR or LF raises ArgumentError: it would split the response.
     def []=(name, value)
-      @headers[name.downcase] = value.to_s
+      @headers[Response.header_safe(name).downcase] = Response.header_safe(value.to_s)
+    end
+
+    def self.header_safe(str)
+      raise ArgumentError, "CR or LF in a header: #{str.inspect}" if str.include?("\r") || str.include?("\n")
+      str
     end
 
     def html(body) = respond_with("text/html; charset=utf-8", body)

@@ -40,6 +40,10 @@ class ReqApp < Road
     redirect "/"
   end
 
+  get "/next" do
+    redirect params["to"].to_s
+  end
+
   get "/csv" do
     content_type "text/csv"
     res.body = "a,b\n1,2\n"
@@ -61,6 +65,8 @@ show ReqApp, "cookies", "GET", "/cookies", "Cookie: sid=abc%20def; theme=dark;  
 show ReqApp, "no cookies", "GET", "/cookies"
 show ReqApp, "set cookies", "GET", "/login"
 show ReqApp, "content type", "GET", "/csv"
+show ReqApp, "redirect", "GET", "/next?to=%2Fhome"
+show ReqApp, "redirect refuses CRLF", "GET", "/next?to=%2F%0D%0Aset-cookie%3A+x%3D1"
 show ReqApp, "HEAD keeps cookies", "HEAD", "/login"
 
 def show_rack(label, env)
