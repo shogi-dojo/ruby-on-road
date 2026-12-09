@@ -92,6 +92,7 @@ PARITY = [
   ["road_sqlite", "probes/road_sqlite.rb",
    ->(src) { ["bundle", "exec", "ruby", src, "build/road_sqlite-ruby.db"] }, ->(bin) { [bin, "build/road_sqlite-native.db"] }],
   ["board", "examples/board/probe.rb", ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }],
+  ["views", "probes/views/probe.rb", ->(src) { ["bundle", "exec", "ruby", src] }, ->(bin) { [bin] }],
   # One probe per app-facing feature (docs/road-api.md); support.rb is their shared helper.
   *Dir[(ROOT / "probes/api/*.rb").to_s].sort.reject { |f| f.end_with?("/support.rb") }.map do |file|
     ["api_#{File.basename(file, ".rb")}", Pathname(file).relative_path_from(ROOT).to_s,
@@ -99,8 +100,15 @@ PARITY = [
   end
 ].freeze
 
+# Generated view files (bin/road-views) must match their templates.
+VIEWS = ["probes/views/views", "examples/board/views"].freeze
+
 def parity(matrix)
   (ROOT / "build/board").mkpath # the board probe keeps its database there
+  VIEWS.each do |dir|
+    log = OUT / "views-#{dir.tr("/", "_")}.log"
+    matrix["generated/#{dir}"] = run([RbConfig.ruby, "bin/road-views", "--check", dir], log, 30)
+  end
   PARITY.each do |name, path, ruby_args, native_args|
     source = ROOT / path
     ruby_log = OUT / "ruby-#{name}.log"

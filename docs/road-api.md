@@ -11,7 +11,7 @@ Verified on Spinel master `b0c011c47` (`--strict-require`), CRuby 4.0.10.
 ```ruby
 require_relative "../../lib/road"
 require_relative "repos/posts"
-require_relative "views/posts"
+require_relative "views" # generated from views/*.erb by bin/road-views
 
 class Blog < Road
   POSTS = Posts.new
@@ -21,7 +21,7 @@ class Blog < Road
   end
 
   get "/" do
-    html Views.index(POSTS.latest(20))
+    html Views.layout(title: "Blog") { Views.index(posts: POSTS.latest(20)) }
   end
 
   on "/posts" do
@@ -31,9 +31,9 @@ class Blog < Road
       redirect "/posts/#{POSTS.create(title)}", 303
     end
 
-    get ":id" do |id|
-      post = POSTS.find(id.to_i) or not_found!
-      html Views.show(post)
+    get ":id(int)" do |id|
+      post = POSTS.find(id) or not_found!
+      html Views.layout(title: post.title) { Views.show(post: post) }
     end
   end
 
@@ -194,7 +194,7 @@ on Spinel, and the table says what Road does instead.
 | CSRF protection | rack-protection | `route_csrf` | **should** (done) | `csrf_protection` makes POST, PUT, PATCH and DELETE carry the session's token (`csrf_tag` in forms, or an `X-CSRF-Token` header), else 403 |
 | Flash messages | sinatra-flash | `flash` | later | After sessions |
 | Static files from `public/` | yes | `public` plugin | should | `static "/assets", "public"`, read through the server's own file I/O. In production a proxy or CDN usually serves them |
-| Templates | ERB/Haml via Tilt | `render` via Tilt | should (precompiled) | Tilt evaluates templates at runtime with `binding`, which Spinel refuses. Road compiles `.erb` files to plain Ruby view methods at build time (`road build`). Today views are Ruby methods returning Strings, as in `examples/board/views` |
+| Templates | ERB/Haml via Tilt | `render` via Tilt | **should** (done, precompiled) | Tilt evaluates templates at run time with `binding`, which Spinel refuses. `bin/road-views views` compiles `views/**/*.erb` into `views.rb`, one method of `Views` per template, keyword locals declared Rails-style (`<%# locals: (post:) %>`). `<%= %>` escapes, `<%== %>` is raw (partials), `<%= yield %>` takes the layout's block: `html Views.layout(title: t) { Views.show(post: post) }`. `bin/probe` fails when a generated file is stale. Probe: `probes/views`; the board uses it |
 | Layouts | yes | yes | should | With precompiled templates |
 | Escaping | `Rack::Utils.escape_html` | `h` plugin | **must** (done) | `Road.h` |
 
