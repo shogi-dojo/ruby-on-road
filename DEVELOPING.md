@@ -39,7 +39,7 @@ bumps MINOR (0.2.0 -> 0.3.0) and anything else PATCH; from 1.0.0 breaking change
 
 - Ruby 4.0.10 and Bundler 4.1.0, which run the whole toolchain (no Python needed)
 - a C toolchain and SQLite development headers
-- Spinel, built from master commit [`b0c011c47541828faf858112f08b6c598ca5b2b8`](https://github.com/matz/spinel/tree/b0c011c47) following its build instructions. Build the compiler and its runtime packages from that checkout, then set `SPINEL_ROOT` to its absolute directory. The default is a sibling checkout named `spinel`.
+- Spinel, built from [shogi-dojo/spinel](https://github.com/shogi-dojo/spinel) commit [`514effe1f5cdb80ee4cc5e1bea3f6f409b15658a`](https://github.com/shogi-dojo/spinel/tree/514effe1f) following its build instructions. Build the compiler and its runtime packages from that checkout, then set `SPINEL_ROOT` to its absolute directory. The default is a sibling checkout named `spinel`.
 - optional: `k6` for load tests (`brew install k6`)
 
 ## Verify
@@ -49,7 +49,7 @@ bumps MINOR (0.2.0 -> 0.3.0) and anything else PATCH; from 1.0.0 breaking change
 
 `bin/probe` checks the pinned compiler and the version, then runs each parity probe (`probes/road`, `probes/api/*`, `probes/server`, `probes/views`, `probes/road_sqlite.rb`, `examples/board/probe.rb`) on CRuby, compiles it natively within a 30-second budget, and requires the native output to equal the CRuby output byte for byte. It exits nonzero when any check fails. Raw logs and binaries live in `build/`.
 
-`bin/probe --edge` is the canary: it moves a separate Spinel checkout (`SPINEL_EDGE_ROOT`, default `../spinel-edge`) to upstream `master`, rebuilds it, and runs the same probes into `build/edge/`. It is advisory. A failure there means master broke something Road relies on (reduce it and report upstream before the next Spinel release), and a new pass can mean a workaround is no longer needed. Road releases pin a Spinel release tag; pin a master commit only when Road needs an unreleased fix, and say why here. Road pins master `b0c011c47` because it fixes `case x when CONST` matching a same-named constant from another namespace, which Road::SQLite's column types rely on.
+`bin/probe --edge` is the canary: it moves a separate Spinel checkout (`SPINEL_EDGE_ROOT`, default `../spinel-edge`) to upstream `master`, rebuilds it, and runs the same probes into `build/edge/`. It is advisory. A failure there means master broke something Road relies on (reduce it and report upstream before the next Spinel release), and a new pass can mean a workaround is no longer needed. Road releases pin a Spinel release tag; pin a master commit only when Road needs an unreleased fix, and say why here. Road pins shogi-dojo/spinel `514effe1f`: upstream master `bd5e40b95` (which already has the `case x when CONST` fix Road::SQLite's column types rely on) plus four openssl fixes not upstream yet (shogi-dojo/spinel#2–#5: `PKey::EC#sign`/`#verify`, the `OpenSSL::ASN1` constructor methods, `PKey::RSA.new` from PEM or DER, and Ed25519 public keys), which an app verifying OpenID Connect id_tokens needs. Move the pin back to matz/spinel once they are upstream.
 
     git -C /path/to/spinel worktree add --detach ../spinel-edge   # once
     bin/probe --edge > build/edge/matrix.json
