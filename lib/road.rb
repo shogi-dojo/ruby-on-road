@@ -410,7 +410,7 @@ end
   end
 
   class Router
-    attr_reader :table, :before, :after, :not_found, :error
+    attr_reader :table, :before, :after, :not_found, :error, :default_headers
     attr_accessor :store
 
     def initialize
@@ -423,6 +423,7 @@ end
       @not_found = [] # the last one registered is used
       @error = []
       @store = nil # a SessionStore, set by sessions
+      @default_headers = {} # lowercase name => value, set on every response first
     end
 
     def add(method, pattern, action)
@@ -479,6 +480,7 @@ end
       store = @store
       ctx.store = store
       ctx.session = nil
+      defaults(res) unless @default_headers.empty?
       node = find(req.path, values)
       handle(node, route_for(node, req.method), req, res, values)
       protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
@@ -530,6 +532,7 @@ end
     def failed(req, res, error)
       $stderr.puts "#{req.method} #{req.path}: #{error.message} (#{error.class})"
       res.reset
+      defaults(res) unless @default_headers.empty?
       res.status = 500
       return res.text("Internal Server Error") if @error.empty?
       @error.last.call(error)
@@ -538,8 +541,16 @@ end
     rescue StandardError => e
       $stderr.puts "#{req.method} #{req.path}: error handler: #{e.message} (#{e.class})"
       res.reset
+      defaults(res) unless @default_headers.empty?
       res.status = 500
       res.text "Internal Server Error"
+    end
+
+    # The default_headers, before anything else writes the response, so a route can
+    # still change them. failed puts them back after it resets the response.
+    def defaults(res)
+      headers = res.headers
+      @default_headers.each { |name, value| headers[name] = value }
     end
 
     def find(path, values)
@@ -653,6 +664,18 @@ end
     def before(prefix = "", &action) = router.before << Filter.new(scoped(prefix), action)
     def after(prefix = "", &action) = router.after << Filter.new(scoped(prefix), action)
     def not_found(&action) = router.not_found << action
+
+    # Headers every response starts with, 404, 405 and 500 included:
+    #   default_headers "x-frame-options" => "DENY", "x-content-type-options" => "nosniff"
+    # A route, filter or handler may overwrite or delete them. Calling it again adds to
+    # (or replaces) earlier ones. A mounted app's default_headers are not used.
+    def default_headers(headers)
+      defaults = router.default_headers
+      headers.each do |name, value|
+        defaults[Response.header_safe(name).downcase] = Response.header_safe(value.to_s)
+      end
+      nil
+    end
 
     # Serves the files under root at prefix: static "/assets", "public" answers
     # GET /assets/app.css from public/app.css (HEAD too). Only regular files; a path

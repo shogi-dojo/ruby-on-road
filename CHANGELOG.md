@@ -15,6 +15,7 @@ receiver (`get "/posts/:id" do |id| html ... end`); see [docs/road-api.md](docs/
   `req` and `res` for the objects themselves.
 - `halt`, `redirect` (halts) and `not_found!`, through `Road::Halt`.
 - `before`/`after` filters scoped by path prefix, `not_found` and `error` handlers.
+- `default_headers "x-frame-options" => "DENY"`: headers on every response, 404/405/500 included; a route can overwrite them.
 - `on "/prefix"` nesting and `mount "/prefix", OtherApp`, resolved at boot.
 - HEAD answers from the GET route without a body; more status texts.
 - `Road::SQLite`: `column_count`, `column_name`, `column_type`, `float`, `bind_float`, `bind_null`.

@@ -1,6 +1,7 @@
 # Shared by the probes/api/*.rb parity probes: one request through App.serve, printed
 # as the status line, the headers worth checking and the body.
-SHOWN_HEADERS = ["allow", "location", "content-type", "content-length", "set-cookie", "x-trace"].freeze
+SHOWN_HEADERS = ["allow", "location", "content-type", "content-length", "set-cookie", "x-trace",
+                 "x-frame-options", "x-content-type-options"].freeze
 
 def show(app, label, method, target, head = "", body = "")
   q = target.index("?")
