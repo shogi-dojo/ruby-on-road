@@ -132,3 +132,18 @@ Before and after the new app API on the VPS:
 | `/up` (network-capped) | 88,600–90,000 | 92,100–94,300 | 14,500–14,800 | 14,900–15,000 |
 
 The ranges overlap: no measurable cost on the 1-vCPU box either.
+
+## Spinel master and the later features (Mac)
+
+Road now pins Spinel master `b0c011c47` and adds typed segments, the session hook and
+static files. Both natively compiled with `b0c011c47`, the bench app at `b18ec7b`
+(before those) and at this branch, alternated on the same Mac, 2026-12-09:
+
+| Route | Before | After |
+| --- | ---: | ---: |
+| `/up` | 130,100–140,900 | 121,100–146,600 |
+| `/items/:id` | 78,600–85,100 | 80,200–85,100 |
+
+Requests per CPU-second, 6 runs of `/up` and 3 of `/items/:id` each: the ranges
+overlap, so no measurable cost. Road on CRuby measured 29,900–30,800 (`/up`) and
+25,900–26,800 (`/items/:id`) in the same session, Roda 28,500–29,800 and 22,600–25,100.
