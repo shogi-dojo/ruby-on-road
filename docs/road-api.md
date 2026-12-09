@@ -4,7 +4,7 @@ This is the API a Road app is written against: what Road gives app authors, how 
 compares with Sinatra and Roda, and what Spinel rules out. Everything marked **must**
 is implemented in `lib/road.rb` and covered by a parity probe under `probes/api/`.
 
-Verified on Spinel `300660eb1` (`--strict-require`), CRuby 4.0.10.
+Verified on Spinel master `b0c011c47` (`--strict-require`), CRuby 4.0.10.
 
 ## What a Road app looks like
 
@@ -214,7 +214,7 @@ on Spinel, and the table says what Road does instead.
 
 ## Refusals that shaped the API
 
-Spinel `300660eb1` refuses each of these; reproducers live in the local research notes
+Spinel `b0c011c47` (and `300660eb1` before it) refuses each of these; reproducers live in the local research notes
 (`probes/frameworks/repro`), run with `SPINEL_ROOT=... ./run`:
 
 | Shape | Who uses it | Spinel says |

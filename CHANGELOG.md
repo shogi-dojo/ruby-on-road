@@ -33,4 +33,5 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Native transport over epoll (Linux) or kqueue (macOS) and raw descriptors through FFI.
 - `Road::SQLite`: prepared statements over libsqlite3 through FFI, the sqlite3 gem on CRuby.
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
-- Verified on Spinel `300660eb1`.
+- Verified on Spinel master `b0c011c47` (was `300660eb1`), which fixes `case x when CONST`
+  across namespaces.

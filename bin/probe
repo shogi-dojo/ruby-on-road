@@ -22,7 +22,7 @@ SPIN = if EDGE
 else
   Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
 end
-REV = "300660eb1ca64d84a3a1b954635ab5a5dfb5921f"
+REV = "b0c011c47541828faf858112f08b6c598ca5b2b8"
 EDGE_BRANCH = "master"
 EDGE_BUILD_SECONDS = 1200
 COMPILE_SECONDS = 30
