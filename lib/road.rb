@@ -393,6 +393,7 @@ end
 
   class Router
     attr_reader :table, :before, :after, :not_found, :error
+    attr_accessor :store
 
     def initialize
       @root = Node.new
@@ -403,6 +404,7 @@ end
       @after = []
       @not_found = [] # the last one registered is used
       @error = []
+      @store = nil # a SessionStore, set by sessions
     end
 
     def add(method, pattern, action)
@@ -452,12 +454,17 @@ end
     private
 
     def dispatch(req, res)
-      CURRENT.req = req
-      CURRENT.res = res
+      ctx = CURRENT
+      ctx.req = req
+      ctx.res = res
       values = []
+      store = @store
+      ctx.store = store
+      ctx.session = nil
       node = find(req.path, values)
       handle(node, route_for(node, req.method), req, res, values)
       protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
+      protect(req, res) { store.save(ctx) } if store && ctx.session && res.status < 500
       res
     end
 
@@ -556,15 +563,27 @@ end
     end
   end
 
+  # Where session data lives between requests. Road keeps only this hook, so an app
+  # without sessions links no crypto; lib/road/session.rb has the signed-cookie store.
+  # load returns the session Hash (String keys and values) for the request in flight
+  # and save writes it back into the response.
+  class SessionStore
+    def load(ctx) = {}
+    def save(ctx) = nil
+  end
+
   # The request in flight and its response. A Road process serves one request at a
   # time (each native worker is a single-threaded event loop), so one context per
   # process is enough, and the helpers below reach it without a receiver.
   class Context
-    attr_accessor :req, :res
+    attr_accessor :req, :res, :store, :session, :session_json
 
     def initialize
       @req = Request.new
       @res = Response.new
+      @store = nil
+      @session = nil
+      @session_json = ""
     end
   end
 
@@ -634,6 +653,18 @@ end
     def body = CURRENT.req.body
     def header(name) = CURRENT.req.header(name)
     def path = CURRENT.req.path
+
+    # The session Hash (String keys and values), loaded on first use. Needs a store:
+    # require lib/road/session.rb and call sessions(secret: ...) in the app.
+    def session
+      ctx = CURRENT
+      current = ctx.session
+      return current if current
+      store = ctx.store
+      raise ArgumentError, "sessions are off: call sessions(secret: ...) in the app" unless store
+      ctx.session = store.load(ctx)
+    end
+
     def request_method = CURRENT.req.method
 
     # Its response.

@@ -190,8 +190,8 @@ on Spinel, and the table says what Road does instead.
 
 | Feature | Sinatra | Roda | Road | Notes |
 | --- | --- | --- | --- | --- |
-| Signed cookie sessions | `enable :sessions` | `sessions` plugin | should | Needs HMAC-SHA256. OpenSSL is a C extension Spinel cannot load; the plan is a small FFI call to the system libcrypto (as `Road::SQLite` does for libsqlite3), with a pure-Ruby fallback on CRuby |
-| CSRF protection | rack-protection | `route_csrf` | should | After sessions |
+| Signed cookie sessions | `enable :sessions` | `sessions` plugin | **should** (done) | `require_relative ".../lib/road/session"`, then `sessions secret: ENV.fetch("SESSION_SECRET")` (32 bytes or more; `cookie:`, `max_age:`, `secure:`). `session` is a Hash of String keys and values in one cookie, base64url(JSON) signed with HMAC-SHA256, written only when it changed. Spinel master's own `openssl` and `securerandom` packages link the system libcrypto natively, with no threaded runtime; apps that skip the file link no crypto. Probe: `probes/api/session.rb` |
+| CSRF protection | rack-protection | `route_csrf` | **should** (done) | `csrf_protection` makes POST, PUT, PATCH and DELETE carry the session's token (`csrf_tag` in forms, or an `X-CSRF-Token` header), else 403 |
 | Flash messages | sinatra-flash | `flash` | later | After sessions |
 | Static files from `public/` | yes | `public` plugin | should | `static "/assets", "public"`, read through the server's own file I/O. In production a proxy or CDN usually serves them |
 | Templates | ERB/Haml via Tilt | `render` via Tilt | should (precompiled) | Tilt evaluates templates at runtime with `binding`, which Spinel refuses. Road compiles `.erb` files to plain Ruby view methods at build time (`road build`). Today views are Ruby methods returning Strings, as in `examples/board/views` |

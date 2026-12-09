@@ -33,6 +33,8 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Native transport over epoll (Linux) or kqueue (macOS) and raw descriptors through FFI.
 - `Road::SQLite`: prepared statements over libsqlite3 through FFI, the sqlite3 gem on CRuby.
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
+- Signed cookie sessions (`sessions secret:`, `session`) and CSRF protection
+  (`csrf_protection`, `csrf_token`, `csrf_tag`) in `lib/road/session.rb`.
 - Typed path segments: `:id(int)` matches digits only and passes an Integer.
 - `Road::SQLite` is now Spinoff's SQLite connection, vendored as a submodule in
   `vendor/spinoff`; Road no longer keeps its own copy.
