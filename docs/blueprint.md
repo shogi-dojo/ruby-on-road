@@ -90,7 +90,7 @@ What we leave behind, and why:
 require "road"
 require_relative "config/settings"
 require_relative "repos/posts"
-require_relative "views/posts"
+require_relative "views"
 require_relative "actions/posts"
 
 class App < Road
@@ -101,8 +101,8 @@ class App < Road
   get "/posts/:id", Posts::Show
   post "/posts", Posts::Create
 
-  get "/health" do |_req, res|
-    res.text "ok"
+  get "/health" do
+    text "ok"
   end
 end
 ```
@@ -120,7 +120,7 @@ module Posts
 end
 ```
 
-Views are ERB files compiled to plain Ruby methods: `views/posts/show.html.erb` becomes `Views::Posts.show(post)` in `views/posts.rb`. Spinel cannot `eval` a template at run time, so `road build` and the dev reloader generate the same file, and tests run against the generated code.
+Views are ERB files compiled to plain Ruby methods: `views/posts/show.erb` becomes `Views.posts_show(post:)` in `views.rb` (`bin/road-views`, see `lib/road/template.rb`). Spinel cannot `eval` a template at run time, so the build and the dev reloader generate the same file, and tests run against the generated code.
 
 ### Layout
 

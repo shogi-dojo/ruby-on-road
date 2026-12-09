@@ -1,50 +1,52 @@
 # Board: the server PoC app (docs/server-poc.md). Boot and routes; every require is literal.
+# The HTML comes from views/*.erb, compiled into views.rb by bin/road-views.
 require_relative "../../lib/road"
 require_relative "repos/posts"
-require_relative "views/posts"
+require_relative "view_helpers"
+require_relative "views"
 
 class Board < Road
   POSTS = Posts.new
   LATEST = 20
 
-  get "/health" do |_req, res|
-    res.text "ok"
+  get "/health" do
+    text "ok"
   end
 
-  get "/" do |_req, res|
-    res.html Views.index(POSTS.latest(LATEST), "", "", "")
+  get "/" do
+    html Views.layout(title: "Board") { Views.index(posts: POSTS.latest(LATEST)) }
   end
 
-  get "/posts/:id" do |_req, res, id|
-    post = POSTS.find(id.to_i)
+  get "/posts/:id(int)" do |id|
+    post = POSTS.find(id)
+    not_found! unless post
+    html Views.layout(title: post.title) { Views.show(post: post) }
+  end
+
+  get "/api/posts/:id(int)" do |id|
+    post = POSTS.find(id)
     if post
-      res.html Views.show(post)
+      json post.to_json_text
     else
-      res.status = 404
-      res.html Views.not_found
+      status 404
+      json "{\"error\":\"not found\"}"
     end
   end
 
-  get "/api/posts/:id" do |_req, res, id|
-    post = POSTS.find(id.to_i)
-    if post
-      res.json post.to_json_text
-    else
-      res.status = 404
-      res.json "{\"error\":\"not found\"}"
-    end
-  end
-
-  post "/posts" do |req, res|
-    form = req.form
+  post "/posts" do
     title = (form["title"] || "").strip
-    body = (form["body"] || "").strip
-    if title.empty? || body.empty?
-      res.status = 422
-      res.html Views.index(POSTS.latest(LATEST), "Title and body are required.", title, body)
+    content = (form["body"] || "").strip
+    if title.empty? || content.empty?
+      status 422
+      error = "Title and body are required."
+      html Views.layout(title: "Board") { Views.index(posts: POSTS.latest(LATEST), error: error, title: title, body: content) }
     else
-      id = POSTS.create(title, body)
-      res.redirect "/posts/#{id}", 303
+      id = POSTS.create(title, content)
+      redirect "/posts/#{id}", 303
     end
+  end
+
+  not_found do
+    html Views.layout(title: "Not found") { Views.not_found }
   end
 end

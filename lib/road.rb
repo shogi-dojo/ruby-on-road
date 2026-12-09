@@ -1,12 +1,13 @@
 # frozen_string_literal: true
 
+require "json"
 require_relative "road/version"
 
 # Road: a small web framework that runs on CRuby and compiles natively with Spinel.
 #
 #   class App < Road
-#     get "/hello/:name" do |req, res, name|
-#       res.text "Hello, #{name}!"
+#     get "/hello/:name" do |name|
+#       text "Hello, #{name}!"
 #     end
 #   end
 #
@@ -16,17 +17,28 @@ require_relative "road/version"
 # adapter for CRuby; Road::Server (lib/road/server.rb) serves the native binary.
 class Road
   STATUS_TEXT = {
-    200 => "OK", 201 => "Created", 204 => "No Content", 205 => "Reset Content",
+    200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 205 => "Reset Content",
     301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
     307 => "Temporary Redirect", 308 => "Permanent Redirect",
     400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
-    405 => "Method Not Allowed", 422 => "Unprocessable Content",
-    500 => "Internal Server Error", 503 => "Service Unavailable"
+    405 => "Method Not Allowed", 406 => "Not Acceptable", 409 => "Conflict", 410 => "Gone",
+    413 => "Content Too Large", 415 => "Unsupported Media Type", 418 => "I'm a teapot",
+    422 => "Unprocessable Content", 429 => "Too Many Requests",
+    500 => "Internal Server Error", 502 => "Bad Gateway", 503 => "Service Unavailable"
   }.freeze
   STATUS_LINES = STATUS_TEXT.to_h { |code, text| [code, "HTTP/1.1 #{code} #{text}\r\n"] }.freeze
   NO_BODY = [204, 205, 304].freeze
   HTML_ESCAPES = {"&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&#39;"}.freeze
   HTML_SPECIAL = /[&<>"']/
+  MIME_TYPES = {
+    "html" => "text/html; charset=utf-8", "css" => "text/css; charset=utf-8",
+    "js" => "text/javascript; charset=utf-8", "mjs" => "text/javascript; charset=utf-8",
+    "json" => "application/json", "txt" => "text/plain; charset=utf-8", "xml" => "application/xml",
+    "svg" => "image/svg+xml", "png" => "image/png", "jpg" => "image/jpeg", "jpeg" => "image/jpeg",
+    "gif" => "image/gif", "webp" => "image/webp", "avif" => "image/avif", "ico" => "image/x-icon",
+    "woff" => "font/woff", "woff2" => "font/woff2", "pdf" => "application/pdf",
+    "wasm" => "application/wasm", "map" => "application/json", "webmanifest" => "application/manifest+json"
+  }.freeze
 
   # Decodes "+" and "%XX" (query and form encoding) into a UTF-8 String.
   def self.unescape(str)
@@ -44,7 +56,36 @@ class Road
     end
   end
 
+  # Percent-encodes every byte except A-Z a-z 0-9 - . _ ~ (cookie values).
+  def self.escape(str)
+    return str if str.match?(/\A[A-Za-z0-9\-._~]*\z/)
+    str.b.gsub(/[^A-Za-z0-9\-._~]/) { |c| "%#{c.ord.to_s(16).upcase.rjust(2, "0")}" }.force_encoding(Encoding::UTF_8)
+  end
+
+  # Joins a prefix and a pattern: join("/posts", ":id") and join("/posts", "/:id") are
+  # "/posts/:id", join("/posts", "") is "/posts" and join("", "") is "/".
+  def self.join(prefix, pattern)
+    return prefix.empty? ? "/" : prefix if pattern.empty?
+    pattern.start_with?("/") ? "#{prefix}#{pattern}" : "#{prefix}/#{pattern}"
+  end
+
   # Escapes & < > " ' for HTML text and attribute values.
+# A path segment a :name(int) parameter accepts: 1 to 18 ASCII digits, so the value
+# fits a 64-bit Integer on both runtimes.
+def self.digits?(str)
+  return false if str.empty? || str.length > 18
+  str.each_byte { |b| return false if b < 48 || b > 57 }
+  true
+end
+
+  # A relative file path with no way out of its root: no "..", "." or empty segment,
+  # no dotfile, no backslash or NUL.
+  def self.safe_path?(path)
+    return false if path.empty? || path.include?("\\") || path.include?("\0")
+    path.split("/", -1).each { |part| return false if part.empty? || part.start_with?(".") }
+    true
+  end
+
   def self.h(value)
     str = value.to_s
     str.match?(HTML_SPECIAL) ? str.gsub(HTML_SPECIAL, HTML_ESCAPES) : str
@@ -66,7 +107,7 @@ class Road
       @body = body
       @env = env
       @param_names = @param_values = nil
-      @params = @query = @form = @headers = nil
+      @params = @path_params = @query = @form = @headers = @cookies = nil
       self
     end
 
@@ -76,14 +117,37 @@ class Road
       @param_values = values
     end
 
-    # Path parameters by name: {"id" => "42"} for "/posts/:id". Built on first use.
+    # Path captures, then urlencoded form fields, then query fields, in one Hash of
+    # Strings; on a clash the earlier source wins. Built on first use.
     def params
-      @params ||= @param_names ? @param_names.zip(@param_values).to_h : {}
+      @params ||= merged_params
+    end
+
+    # Path parameters by name: {"id" => "42"} for "/posts/:id".
+    def path_params
+      @path_params ||= @param_names ? @param_names.zip(@param_values).to_h : {}
     end
 
     # A path parameter by name: req.param("id") for "/posts/:id".
     def param(name)
-      params[name]
+      path_params[name]
+    end
+
+    # The body parsed as JSON. Malformed JSON halts with 400.
+    def json
+      JSON.parse(body)
+    rescue JSON::ParserError
+      raise Halt.new(400, "Malformed JSON body")
+    end
+
+    # Request cookies by name, parsed from the Cookie header on first use.
+    def cookies
+      @cookies ||= parse_cookies(header("cookie") || "")
+    end
+
+    def form?
+      type = header("content-type")
+      type ? type.downcase.start_with?("application/x-www-form-urlencoded") : false
     end
 
     def body
@@ -116,6 +180,22 @@ class Road
 
     private
 
+    def merged_params
+      merged = {}
+      query.each { |key, value| merged[key] = value }
+      form.each { |key, value| merged[key] = value } if form?
+      path_params.each { |key, value| merged[key] = value }
+      merged
+    end
+
+    def parse_cookies(line)
+      line.split(";").each_with_object({}) do |pair, cookies|
+        name, value = pair.split("=", 2)
+        name = name.strip
+        cookies[name] = Road.unescape(value.strip) if value && !name.empty? && !cookies.key?(name)
+      end
+    end
+
     def rack_header(key)
       case key
       when "content-type" then @env["CONTENT_TYPE"]
@@ -131,6 +211,7 @@ class Road
 
     def initialize
       @headers = {}
+      @cookies = []
       reset
     end
 
@@ -138,20 +219,46 @@ class Road
       @status = 200
       @body = ""
       @headers.clear
+      @cookies.clear unless @cookies.empty?
       self
     end
+
+    # Adds a set-cookie line. The value is percent-encoded; same_site nil omits it.
+    def set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)
+      line = +"#{Response.header_safe(name)}=#{Road.escape(value)}; Path=#{Response.header_safe(path)}"
+      line << "; Max-Age=#{max_age}" if max_age
+      line << "; HttpOnly" if http_only
+      line << "; SameSite=#{Response.header_safe(same_site)}" if same_site
+      line << "; Secure" if secure
+      @cookies << line
+      nil
+    end
+
+    def delete_cookie(name, path: "/")
+      set_cookie(name, "", path: path, max_age: 0)
+    end
+
+    # The set-cookie lines, in the order added.
+    def cookies = @cookies
 
     def [](name)
       @headers[name.downcase]
     end
 
+    # A name or value with CR or LF raises ArgumentError: it would split the response.
     def []=(name, value)
-      @headers[name.downcase] = value.to_s
+      @headers[Response.header_safe(name).downcase] = Response.header_safe(value.to_s)
+    end
+
+    def self.header_safe(str)
+      raise ArgumentError, "CR or LF in a header: #{str.inspect}" if str.include?("\r") || str.include?("\n")
+      str
     end
 
     def html(body) = respond_with("text/html; charset=utf-8", body)
     def json(body) = respond_with("application/json", body) # body is encoded JSON
     def text(body) = respond_with("text/plain", body)
+    def file(content_type, body) = respond_with(content_type, body) # body: the file's bytes
 
     def write(str)
       @body = @body.frozen? ? @body + str : @body << str
@@ -164,20 +271,26 @@ class Road
       nil
     end
 
-    # Appends the HTTP/1.1 response to out.
-    def write_to(out)
+    # Appends the HTTP/1.1 response to out. A HEAD response keeps its content-length
+    # and sends no body.
+    def write_to(out, head = false)
       out << STATUS_LINES.fetch(@status) { "HTTP/1.1 #{@status} Unknown\r\n" }
       @headers.each { |name, value| out << name << ": " << value << "\r\n" }
+      @cookies.each { |line| out << "set-cookie: " << line << "\r\n" } unless @cookies.empty?
       return out << "\r\n" if NO_BODY.include?(@status)
       out << "content-length: " << @body.bytesize.to_s << "\r\n" unless @headers.key?("content-length")
+      return out << "\r\n" if head
       out << "\r\n" << @body
     end
 
-    def to_rack
+    # Rack gets several cookies as one set-cookie value joined by newlines, which
+    # Rack servers split back into lines.
+    def to_rack(head = false)
       headers = @headers.dup
+      headers["set-cookie"] = @cookies.join("\n") unless @cookies.empty?
       return [@status, headers, []] if NO_BODY.include?(@status)
       headers["content-length"] ||= @body.bytesize.to_s
-      [@status, headers, @body.empty? ? [] : [@body]]
+      [@status, headers, head || @body.empty? ? [] : [@body]]
     end
 
     private
@@ -189,29 +302,97 @@ class Road
     end
   end
 
-  # An action and the names of the path parameters it receives, in order.
-  class Route
-    attr_reader :param_names
-
-    def initialize(param_names, action)
-      @param_names = param_names
-      @action = action
+  # Raised by halt, redirect and not_found! to stop a route or filter at once. It is
+  # an Exception, not a StandardError, so `rescue => e` in app code lets it through.
+  class Halt < Exception
+    def initialize(status, body, not_found = false)
+      super("halt")
+      @status = status
+      @body = body
+      @not_found = not_found
     end
 
-    def call(req, res, values)
+    def not_found? = @not_found
+
+    def apply(res)
+      res.status = @status if @status
+      return unless @body
+      res.body = @body
+      res.headers["content-type"] ||= "text/plain"
+    end
+  end
+
+  # A before or after block, for every path or for those under a prefix. A prefix
+  # segment ":name" matches any one segment ("/posts/:id/comments"), ":name(int)" only
+  # digits.
+  class Filter
+    def initialize(prefix, action)
+      @prefix = prefix.delete_suffix("/")
+      @action = action
+      @segments = @prefix.include?("/:") ? @prefix.split("/", -1) : nil
+    end
+
+    def call(path)
+      @action.call if covers?(path)
+    end
+
+    # The same filter for an app mounted under base.
+    def under(base) = Filter.new(Road.join(base, @prefix), @action)
+
+    def covers?(path)
+      return true if @prefix.empty? || path == @prefix
+      return matches?(path.split("/", -1)) if @segments
+      path.start_with?(@prefix) && path.getbyte(@prefix.length) == 47 # "/"
+    end
+
+    private
+
+    def matches?(parts)
+      segments = @segments
+      return false if parts.length < segments.length
+      segments.each_with_index do |segment, i|
+        part = parts[i]
+        ok = if !segment.start_with?(":") then segment == part
+             elsif segment.end_with?("(int)") then Road.digits?(part)
+             else !part.empty?
+             end
+        return false unless ok
+      end
+      true
+    end
+  end
+
+  # An action and the names of the path parameters it receives, in order. method and
+  # pattern are kept so mount can add the route to another app.
+  class Route
+    attr_reader :method, :pattern, :param_names, :action
+
+    def initialize(method, pattern, param_names, action, ints = [])
+      @method = method
+      @pattern = pattern
+      @param_names = param_names
+      @action = action
+      @ints = ints # positions of :name(int) values, passed to the block as Integers
+    end
+
+    def call(req, values)
       req.route_params(@param_names, values)
-      @action.call(req, res, *values)
+      return @action.call(*values) if @ints.empty?
+      args = values.dup # params keeps the matched Strings
+      @ints.each { |i| args[i] = args[i].to_i }
+      @action.call(*args)
     end
   end
 
   class Node
     attr_reader :children, :routes
-    attr_accessor :param_child, :splat_child
+    attr_accessor :param_child, :int_child, :splat_child
 
     def initialize
       @children = {}
       @routes = {}
       @param_child = nil
+      @int_child = nil
       @splat_child = nil
     end
 
@@ -229,18 +410,32 @@ class Road
   end
 
   class Router
+    attr_reader :table, :before, :after, :not_found, :error
+    attr_accessor :store
+
     def initialize
       @root = Node.new
+      @table = [] # every Route, in the order added
       @req = Request.new
       @res = Response.new
+      @before = []
+      @after = []
+      @not_found = [] # the last one registered is used
+      @error = []
+      @store = nil # a SessionStore, set by sessions
     end
 
     def add(method, pattern, action)
       segments = pattern.delete_prefix("/").split("/", -1)
       segments = [] if pattern == "/" || pattern.empty?
       names = []
+      ints = []
       node = segments.each_with_index.reduce(@root) do |parent, (segment, i)|
-        if segment.start_with?(":") && segment.length > 1
+        if segment.start_with?(":") && segment.end_with?("(int)") && segment.length > 6
+          ints << names.length
+          names << segment[1...-5]
+          parent.int_child ||= Node.new
+        elsif segment.start_with?(":") && segment.length > 1
           names << segment[1..]
           parent.param_child ||= Node.new
         elsif segment.start_with?("*") && segment.length > 1
@@ -251,13 +446,14 @@ class Road
           parent.child(segment)
         end
       end
-      node.routes[method] = Route.new(names, action)
+      route = Route.new(method, pattern, names, action, ints)
+      @table << route
+      node.routes[method] = route
     end
 
     # The native entry: one request in, the HTTP response appended to out.
     def serve(method, path, query, head, body, out)
-      req = @req.reset(method, path, query, head, body)
-      dispatch(req, @res.reset).write_to(out)
+      dispatch(@req.reset(method, path, query, head, body), @res.reset).write_to(out, method == "HEAD")
     end
 
     # Road::Server's handler interface (lib/road/server.rb); head is the raw header block.
@@ -270,31 +466,77 @@ class Road
     def call(env)
       req = Request.new.reset(env["REQUEST_METHOD"] || "GET", env["PATH_INFO"] || "/",
                               env["QUERY_STRING"] || "", "", nil, env)
-      dispatch(req, Response.new).to_rack
+      dispatch(req, Response.new).to_rack(req.method == "HEAD")
     end
 
     private
 
     def dispatch(req, res)
+      ctx = CURRENT
+      ctx.req = req
+      ctx.res = res
       values = []
+      store = @store
+      ctx.store = store
+      ctx.session = nil
       node = find(req.path, values)
-      route = node&.routes&.[](req.method)
+      handle(node, route_for(node, req.method), req, res, values)
+      protect(req, res) { @after.each { |filter| filter.call(req.path) } } unless @after.empty?
+      protect(req, res) { store.save(ctx) } if store && ctx.session && res.status < 500
+      res
+    end
+
+    # Before filters, then the route, 405 or 404. halt stops here; an error answers 500
+    # (logged to stderr, the process keeps serving) or whatever the error handler says.
+    def handle(node, route, req, res, values)
+      @before.each { |filter| filter.call(req.path) } unless @before.empty?
       if route
-        run(route, req, res, values)
+        route.call(req, values)
       elsif node
         res.status = 405
         res["allow"] = node.allow
       else
-        res.status = 404
+        missing(res)
       end
-      res
+    rescue Halt => halt
+      halt.apply(res)
+      protect(req, res) { missing(res) } if halt.not_found?
+    rescue StandardError => e
+      failed(req, res, e)
     end
 
-    # An action that raises answers 500 and is logged to stderr; the process keeps serving.
-    def run(route, req, res, values)
-      route.call(req, res, values)
+    # HEAD falls back to the GET route.
+    def route_for(node, method)
+      return nil unless node
+      route = node.routes[method]
+      return route if route || method != "HEAD"
+      node.routes["GET"]
+    end
+
+    def missing(res)
+      res.status = 404
+      @not_found.last.call unless @not_found.empty?
+    end
+
+    # Runs a handler or after filter: halt applies, an error goes to failed.
+    def protect(req, res)
+      yield
+    rescue Halt => halt
+      halt.apply(res)
     rescue StandardError => e
-      $stderr.puts "#{req.method} #{req.path}: #{e.message} (#{e.class})"
+      failed(req, res, e)
+    end
+
+    def failed(req, res, error)
+      $stderr.puts "#{req.method} #{req.path}: #{error.message} (#{error.class})"
+      res.reset
+      res.status = 500
+      return res.text("Internal Server Error") if @error.empty?
+      @error.last.call(error)
+    rescue Halt => halt
+      halt.apply(res)
+    rescue StandardError => e
+      $stderr.puts "#{req.method} #{req.path}: error handler: #{e.message} (#{e.class})"
       res.reset
       res.status = 500
       res.text "Internal Server Error"
@@ -308,13 +550,19 @@ class Road
       match(@root, segments, 0, values)
     end
 
-    # Static first, then :param, then *splat; a branch that dead-ends gives its
-    # captured values back and the next kind is tried.
+    # Static first, then :name(int) for digits, then :param, then *splat; a branch
+    # that dead-ends gives its captured values back and the next kind is tried.
     def match(node, segments, i, values)
       return (node.routes? ? node : nil) if i == segments.length
       segment = segments[i]
       if (static = node.children[segment]) && (found = match(static, segments, i + 1, values))
         return found
+      end
+      if node.int_child && Road.digits?(segment)
+        values << segment
+        found = match(node.int_child, segments, i + 1, values)
+        return found if found
+        values.pop
       end
       if node.param_child && !segment.empty?
         values << segment
@@ -333,18 +581,160 @@ class Road
     end
   end
 
+  # Where session data lives between requests. Road keeps only this hook, so an app
+  # without sessions links no crypto; lib/road/session.rb has the signed-cookie store.
+  # load returns the session Hash (String keys and values) for the request in flight
+  # and save writes it back into the response.
+  class SessionStore
+    def load(ctx) = {}
+    def save(ctx) = nil
+  end
+
+  # The request in flight and its response. A Road process serves one request at a
+  # time (each native worker is a single-threaded event loop), so one context per
+  # process is enough, and the helpers below reach it without a receiver.
+  class Context
+    attr_accessor :req, :res, :store, :session, :session_json
+
+    def initialize
+      @req = Request.new
+      @res = Response.new
+      @store = nil
+      @session = nil
+      @session_json = ""
+    end
+  end
+
+  CURRENT = Context.new
+
+  # Route blocks are written in the app's class body, so self in them is the app
+  # class: these class methods are what a block calls as params, json, halt...
   class << self
     def router = @router ||= Router.new
-    def get(pattern, &action) = router.add("GET", pattern, action)
-    def post(pattern, &action) = router.add("POST", pattern, action)
-    def put(pattern, &action) = router.add("PUT", pattern, action)
-    def patch(pattern, &action) = router.add("PATCH", pattern, action)
-    def delete(pattern, &action) = router.add("DELETE", pattern, action)
-    def head(pattern, &action) = router.add("HEAD", pattern, action)
-    def options(pattern, &action) = router.add("OPTIONS", pattern, action)
+
+    # Routes: get "/posts/:id" do |id| ... end. Inside on, patterns are relative to
+    # its prefix, and an empty pattern is the prefix itself.
+    def get(pattern = "", &action) = router.add("GET", scoped(pattern), action)
+    def post(pattern = "", &action) = router.add("POST", scoped(pattern), action)
+    def put(pattern = "", &action) = router.add("PUT", scoped(pattern), action)
+    def patch(pattern = "", &action) = router.add("PATCH", scoped(pattern), action)
+    def delete(pattern = "", &action) = router.add("DELETE", scoped(pattern), action)
+    def head(pattern = "", &action) = router.add("HEAD", scoped(pattern), action)
+    def options(pattern = "", &action) = router.add("OPTIONS", scoped(pattern), action)
+
+    # Nesting, resolved at boot into plain patterns:
+    #   on "/posts" do
+    #     get do ... end            # GET /posts
+    #     get ":id" do |id| ... end # GET /posts/:id
+    #   end
+    def on(prefix)
+      outer = @prefix || ""
+      @prefix = scoped(prefix).delete_suffix("/")
+      yield
+      @prefix = outer
+      nil
+    end
+
+    # Adds another Road app's routes and filters under prefix. Its not_found and
+    # error handlers are not used: the mounting app's handle every request.
+    def mount(prefix, app)
+      base = scoped(prefix).delete_suffix("/")
+      app.router.table.each do |route|
+        router.add(route.method, Road.join(base, route.pattern == "/" ? "" : route.pattern), route.action)
+      end
+      app.router.before.each { |filter| router.before << filter.under(base) }
+      app.router.after.each { |filter| router.after << filter.under(base) }
+      nil
+    end
+
+    # Filters and handlers. before/after run in declaration order for every request
+    # under prefix (inside on, under its prefix), 404s included; after runs even when
+    # the route halted or failed. not_found and error: the last one registered is used.
+    def before(prefix = "", &action) = router.before << Filter.new(scoped(prefix), action)
+    def after(prefix = "", &action) = router.after << Filter.new(scoped(prefix), action)
+    def not_found(&action) = router.not_found << action
+
+    # Serves the files under root at prefix: static "/assets", "public" answers
+    # GET /assets/app.css from public/app.css (HEAD too). Only regular files; a path
+    # with a "..", "." or empty segment, a backslash or a NUL is a 404, and so are
+    # dotfiles. Content-Type comes from the extension (MIME_TYPES, else
+    # application/octet-stream). Behind a proxy or CDN, let that serve them instead.
+    def static(prefix, root, cache_control: "public, max-age=3600")
+      dir = root.delete_suffix("/")
+      get(Road.join(prefix, "*file")) { |file| send_file(dir, file, cache_control) }
+    end
+
+    # The response for one file under dir, or not_found!.
+    def send_file(dir, file, cache_control)
+      not_found! unless Road.safe_path?(file)
+      full = "#{dir}/#{file}"
+      not_found! unless File.file?(full)
+      dot = file.rindex(".")
+      ext = dot ? file[dot + 1, file.length - dot - 1].downcase : ""
+      res = CURRENT.res
+      res["cache-control"] = cache_control if cache_control
+      res.file(MIME_TYPES[ext] || "application/octet-stream", File.binread(full).force_encoding(Encoding::UTF_8))
+    end
+    def error(&action) = router.error << action
+
+    # Entries: serve for tests and the native path, call for Rack, handler for Road::Server.
     def serve(method, path, query, head, body, out) = router.serve(method, path, query, head, body, out)
     def call(env) = router.call(env)
-    # The object Road::Server dispatches to.
     def handler = router
+
+    # The request in flight.
+    def req = CURRENT.req
+    def params = CURRENT.req.params
+    def json_body = CURRENT.req.json
+    def cookie(name) = CURRENT.req.cookies[name]
+    def cookies = CURRENT.req.cookies
+    def query = CURRENT.req.query
+    def form = CURRENT.req.form
+    def body = CURRENT.req.body
+    def header(name) = CURRENT.req.header(name)
+    def path = CURRENT.req.path
+
+    # The session Hash (String keys and values), loaded on first use. Needs a store:
+    # require lib/road/session.rb and call sessions(secret: ...) in the app.
+    def session
+      ctx = CURRENT
+      current = ctx.session
+      return current if current
+      store = ctx.store
+      raise ArgumentError, "sessions are off: call sessions(secret: ...) in the app" unless store
+      ctx.session = store.load(ctx)
+    end
+
+    def request_method = CURRENT.req.method
+
+    # Its response.
+    def res = CURRENT.res
+    def text(body) = CURRENT.res.text(body)
+    def html(body) = CURRENT.res.html(body)
+    # A String is sent as already-encoded JSON; anything else goes through JSON.generate.
+    def json(value) = CURRENT.res.json(value.is_a?(String) ? value : JSON.generate(value))
+    def status(code) = CURRENT.res.status = code
+    def content_type(type) = CURRENT.res["content-type"] = type
+    def set_header(name, value) = CURRENT.res[name] = value
+
+    def set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)
+      CURRENT.res.set_cookie(name, value, path: path, max_age: max_age, http_only: http_only,
+                                          same_site: same_site, secure: secure)
+    end
+
+    def delete_cookie(name, path: "/") = CURRENT.res.delete_cookie(name, path: path)
+
+    # Stopping early: the response is sent as it stands, after filters still run.
+    def halt(status = nil, body = nil) = raise(Halt.new(status, body))
+    def not_found! = raise(Halt.new(404, nil, true))
+
+    def redirect(location, status = 302)
+      CURRENT.res.redirect(location, status)
+      raise Halt.new(nil, nil)
+    end
+
+    private
+
+    def scoped(pattern) = Road.join(@prefix || "", pattern)
   end
 end

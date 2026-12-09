@@ -1,0 +1,13 @@
+<%# locals: (posts:, error: "", title: "", body: "") %>
+<h1>Board</h1>
+<form method="post" action="/posts">
+<% unless error.empty? %>
+  <p class="error"><%= error %></p>
+<% end %>
+  <p><input name="title" placeholder="Title" value="<%= title %>"></p>
+  <p><textarea name="body" rows="3" placeholder="Say something"><%= body %></textarea></p>
+  <p><button>Post</button></p>
+</form>
+<% posts.each do |post| %>
+<%== Views.post_summary(post: post) %>
+<% end %>

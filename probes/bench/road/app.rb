@@ -1,8 +1,8 @@
-# The snails-benchmark scenario in Road: GET /up and GET /items/:id over the same
-# SQLite table, answering the same JSON bytes as the snails app.
+# The benchmark scenario in Road (docs/benchmarks.md): GET /up and GET /items/:id over the same
+# SQLite table, answering the same JSON bytes as the other framework apps.
 require "json"
-require_relative "../../lib/road"
-require_relative "../../lib/road/sqlite"
+require_relative "../../../lib/road"
+require_relative "../../../lib/road/sqlite"
 
 class Items
   def initialize(path)
@@ -42,17 +42,17 @@ end
 class ItemsApp < Road
   ITEMS = Items.new(ENV.fetch("DATABASE_PATH", "items.sqlite3"))
 
-  get "/up" do |_req, res|
-    res.json "{\"status\":\"ok\"}"
+  get "/up" do
+    json "{\"status\":\"ok\"}"
   end
 
-  get "/items/:id" do |_req, res, id|
-    body = ITEMS.find_json(id.to_i)
-    if body
-      res.json body
+  get "/items/:id" do |id|
+    item = ITEMS.find_json(id.to_i)
+    if item
+      json item
     else
-      res.status = 404
-      res.json ""
+      status 404
+      json ""
     end
   end
 end

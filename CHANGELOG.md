@@ -6,6 +6,21 @@ app-facing API; from 1.0.0 only a major release may.
 
 ## [Unreleased]
 
+Breaking: route blocks now take only the path captures and call helpers without a
+receiver (`get "/posts/:id" do |id| html ... end`); see [docs/road-api.md](docs/road-api.md).
+
+- Helpers: `params` (path, form and query merged), `query`, `form`, `body`, `json_body`,
+  `header`, `cookie`/`cookies`, `path`, `request_method`; `text`, `html`, `json` (encodes a
+  Hash or Array), `status`, `content_type`, `set_header`, `set_cookie`, `delete_cookie`;
+  `req` and `res` for the objects themselves.
+- `halt`, `redirect` (halts) and `not_found!`, through `Road::Halt`.
+- `before`/`after` filters scoped by path prefix, `not_found` and `error` handlers.
+- `on "/prefix"` nesting and `mount "/prefix", OtherApp`, resolved at boot.
+- HEAD answers from the GET route without a body; more status texts.
+- `Road::SQLite`: `column_count`, `column_name`, `column_type`, `float`, `bind_float`, `bind_null`.
+- [docs/sequel-on-spinel.md](docs/sequel-on-spinel.md): why Road uses [Spinoff](https://github.com/shogi-dojo/spinoff) instead of Sequel.
+- `probes/bench`: Road against Rails, Sinatra, Hanami and Roda ([docs/benchmarks.md](docs/benchmarks.md)).
+
 ## [0.1.0] - 2026-12-01
 
 First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
@@ -18,4 +33,13 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Native transport over epoll (Linux) or kqueue (macOS) and raw descriptors through FFI.
 - `Road::SQLite`: prepared statements over libsqlite3 through FFI, the sqlite3 gem on CRuby.
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
-- Verified on Spinel `300660eb1`.
+- Static files: `static "/assets", "public"`.
+- Precompiled ERB views: `bin/road-views` turns `views/**/*.erb` into one Ruby
+  module of view methods; the board example uses it, with `:id(int)` routes.
+- Signed cookie sessions (`sessions secret:`, `session`) and CSRF protection
+  (`csrf_protection`, `csrf_token`, `csrf_tag`) in `lib/road/session.rb`.
+- Typed path segments: `:id(int)` matches digits only and passes an Integer.
+- `Road::SQLite` is now Spinoff's SQLite connection, vendored as a submodule in
+  `vendor/spinoff`; Road no longer keeps its own copy.
+- Verified on Spinel master `b0c011c47` (was `300660eb1`), which fixes `case x when CONST`
+  across namespaces.

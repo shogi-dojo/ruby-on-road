@@ -20,8 +20,8 @@
 The workload is snails-benchmark's scenario app: `GET /up` returns `{"status":"ok"}`, and `GET /items/:id` reads one row of a 10k-row SQLite table and returns 87 bytes of JSON. Both servers answer the same bytes, except that Road sends no `charset` or `Connection` header.
 
 - snails runs in production mode with request logging off (`Snails.logger.level = :fatal`), as in the benchmark's `snails-no-logging` target.
-- Road runs `probes/snails_compare/app.rb`.
-- Each figure comes from an 8-second wrk run after a 2-second warm-up. CPU is the server processes' CPU time over the run (`probes/snails_compare/cpu_bench`).
+- Road runs `probes/bench/road/app.rb`.
+- Each figure comes from an 8-second wrk run after a 2-second warm-up. CPU is the server processes' CPU time over the run (`probes/bench/cpu_bench`).
 - Each run was done twice, and the two agreed within 2%, except for one snails p99 outlier.
 
 32 connections:
@@ -75,6 +75,6 @@ git -C ../spinel-head worktree add --detach <dir> 6885b3227 && (cd <dir> && make
 # copy <prefix>/lib/spinel to $XDG_CACHE_HOME/snails/spinel/6885b3227/toolchain, then
 # snails new; copy apps/scenario/snails/{app,db,config/routes.rb} from snails-benchmark;
 # add `Snails.logger.level = :fatal` to config/environment.rb; bin/build-binary (needs `brew install jemalloc`)
-$SPINEL_ROOT/bin/spinel --strict-require probes/snails_compare/server.rb -o build/snails-compare/road-items
-probes/snails_compare/cpu_bench "road /items/42" 4602 /items/42 -- env DATABASE_PATH=items.sqlite3 PORT=4602 WORKERS=1 build/snails-compare/road-items
+$SPINEL_ROOT/bin/spinel --strict-require probes/bench/road/server.rb -o build/snails-compare/road-items
+probes/bench/cpu_bench "road /items/42" 4602 /items/42 -- env DATABASE_PATH=items.sqlite3 PORT=4602 WORKERS=1 build/snails-compare/road-items
 ```

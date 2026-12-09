@@ -1,0 +1,14 @@
+<%# locals: (items:, notice: nil) %>
+<%# A comment line leaves nothing behind. %>
+<% if notice %>
+  <p class="notice"><%= notice %></p>
+<% end %>
+<ul>
+<% items.each_with_index do |item, i| %>
+  <%== Views.items_row(item: item, odd: i.odd?) %>
+<% end %>
+</ul>
+<p>Total: <%= items.sum(&:price) %> — “<%= items.length %> items”</p>
+<p>Literal tag: <%% not code %></p>
+<p>Trimmed: <%= 1 + 1 -%>
+joined</p>

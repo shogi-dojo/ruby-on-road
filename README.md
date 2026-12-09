@@ -4,6 +4,11 @@ Road is a Ruby web framework that agents drive from the command line. It aims to
 
 - [docs/blueprint.md](docs/blueprint.md) describes where Road is going: principles, the ideas taken from Rails, Hanami and Roda, the `road` CLI contract, the Spinel rules and the milestones.
 - [docs/server-poc.md](docs/server-poc.md) defines milestone M0: a Road + SQLite app load-tested on a 1-vCPU box.
+- [docs/road-api.md](docs/road-api.md) is the app API (routes, helpers, filters, handlers, cookies) and how it compares with Sinatra and Roda.
+- [docs/benchmarks.md](docs/benchmarks.md) measures Road against Rails, Sinatra, Hanami and Roda.
+- [docs/sequel-on-spinel.md](docs/sequel-on-spinel.md) explains why Road uses [Spinoff](https://github.com/shogi-dojo/spinoff) instead of Sequel.
+- [docs/herb-on-spinel.md](docs/herb-on-spinel.md) tries the Herb ERB toolchain on Spinel.
+- [docs/websockets-plan.md](docs/websockets-plan.md) plans WebSockets after MummyNG and Whisky.
 
 ## What runs today
 
@@ -22,12 +27,12 @@ A Road app:
 
 ```ruby
 class App < Road
-  get "/hello/:name" do |_req, res, name|
-    res.text "Hello, #{name}!"
+  get "/hello/:name" do |name|
+    text "Hello, #{name}!"
   end
 
-  post "/echo" do |req, res|
-    res.text req.body
+  post "/echo" do
+    text body
   end
 end
 ```
@@ -58,17 +63,18 @@ Road follows [Semantic Versioning](https://semver.org). `Road::VERSION` in [lib/
 
 - Ruby 4.0.10 and Bundler 4.1.0, which run the whole toolchain (no Python needed)
 - a C toolchain and SQLite development headers
-- Spinel, built from commit [`300660eb1ca64d84a3a1b954635ab5a5dfb5921f`](https://github.com/matz/spinel/tree/300660eb1) following its build instructions. Build the compiler and its runtime packages from that checkout, then set `SPINEL_ROOT` to its absolute directory. The default is a sibling checkout named `spinel`.
+- Spinel, built from master commit [`b0c011c47541828faf858112f08b6c598ca5b2b8`](https://github.com/matz/spinel/tree/b0c011c47) following its build instructions. Build the compiler and its runtime packages from that checkout, then set `SPINEL_ROOT` to its absolute directory. The default is a sibling checkout named `spinel`.
 - optional: `k6` for load tests (`brew install k6`)
 
 ## Verify
 
+    git submodule update --init   # vendor/spinoff: Road::SQLite comes from Spinoff
     bundle install
     SPINEL_ROOT=/path/to/spinel bin/probe > build/matrix.json
 
 `bin/probe` checks the pinned compiler, then runs each parity probe (`probes/road`, `probes/server`, `probes/road_sqlite.rb`, `examples/board/probe.rb`) on CRuby, compiles it natively within a 30-second budget, and requires the native output to equal the CRuby output byte for byte. It exits nonzero when any check fails. Raw logs and binaries live in `build/`.
 
-`bin/probe --edge` is the canary: it moves a separate Spinel checkout (`SPINEL_EDGE_ROOT`, default `../spinel-edge`) to upstream `master`, rebuilds it, and runs the same probes into `build/edge/`. It is advisory. A failure there means master broke something Road relies on (reduce it and report upstream before the next Spinel release), and a new pass can mean a workaround is no longer needed. Road releases pin a Spinel release tag; pin a master commit only when Road needs an unreleased fix, and say why here.
+`bin/probe --edge` is the canary: it moves a separate Spinel checkout (`SPINEL_EDGE_ROOT`, default `../spinel-edge`) to upstream `master`, rebuilds it, and runs the same probes into `build/edge/`. It is advisory. A failure there means master broke something Road relies on (reduce it and report upstream before the next Spinel release), and a new pass can mean a workaround is no longer needed. Road releases pin a Spinel release tag; pin a master commit only when Road needs an unreleased fix, and say why here. Road pins master `b0c011c47` because it fixes `case x when CONST` matching a same-named constant from another namespace, which Road::SQLite's column types rely on.
 
     git -C /path/to/spinel worktree add --detach ../spinel-edge   # once
     bin/probe --edge > build/edge/matrix.json
