@@ -10,6 +10,13 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Changed
+
+- `Road::SPINEL` moves to shogi-dojo/spinel `901924b6d`: upstream `c37cf0644` plus our fixes. New
+  there: a braceless keyword hash reaches a method found at run time whose parameter takes a Hash
+  of any keys (`Product.where(id: 1).update(stock: 2)` raised NoMethodError in a binary).
+  Build Spinel from that commit; `road-build` refuses another.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
