@@ -61,8 +61,44 @@ class Road
       @idle_timeout = idle_timeout
       @max_body = max_body
       @spool_at = spool_at
+      @jobs = []
       @spools = {} # fd => Spool, for bodies still arriving
       @file = nil  # set by drain when a response's file must be streamed next
+    end
+
+    # Runs the block every seconds, first after that long, in one process of its own beside
+    # the workers: a job may block (an HTTP call, a slow query) without holding up requests,
+    # and it runs once however many workers there are. An error it raises goes to stderr and
+    # the job runs again next time. Call it before run:
+    #
+    #   server = Road::Server.from_env(App.handler)
+    #   server.every(300) { Payments.refresh_open }
+    #   server.run
+    #
+    # The process is forked, so it shares no memory with the workers: pass results through
+    # the database. Open a SQLite connection after the fork (lazily), never before it.
+    def every(seconds, &block)
+      @jobs << Job.new(seconds, block)
+      self
+    end
+
+    # A block to run every so many seconds.
+    class Job
+      attr_reader :due
+
+      def initialize(seconds, block)
+        @seconds = seconds
+        @block = block
+        @due = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      end
+
+      def run
+        @block.call
+      rescue StandardError => e
+        $stderr.puts "job every #{@seconds}s: #{e.message} (#{e.class})"
+      ensure
+        @due = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @seconds
+      end
     end
 
     # A request body on its way into a temporary file.
@@ -253,15 +289,16 @@ class Road
     # Listens and runs the event loop in @workers forked processes sharing the listener.
     # A block with yield inside fork is refused by Spinel, so fork calls a method.
     # SIGTERM (systemd stop) exits 0; the parent first passes it on to its workers.
-    # The parent restarts a worker that exits on its own.
+    # The parent restarts a worker that exits on its own. Jobs (every) add one more process.
     def run
       server = TCPServer.new(@host, @port)
       server.listen(BACKLOG)
       $stdout.puts "listening on #{@host}:#{@port} workers=#{@workers} engine=#{RUBY_ENGINE}"
       $stdout.flush
-      if @workers > 1
+      if @workers > 1 || !@jobs.empty?
         pids = []
         @workers.times { pids << fork { worker(server) } }
+        pids << fork { work_jobs(server) } unless @jobs.empty?
         Signal.trap("TERM") do
           pids.each { |pid| Process.kill("TERM", pid) rescue nil }
           pids.each { |pid| Process.wait(pid) rescue nil }
@@ -283,7 +320,19 @@ class Road
         how = status.exitstatus.nil? ? "on a signal" : "with status #{status.exitstatus}"
         $stderr.puts "worker #{pid} exited #{how}; starting another"
         sleep 1
-        pids[i] = fork { worker(server) }
+        pids[i] = i < @workers ? fork { worker(server) } : fork { work_jobs(server) }
+      end
+    end
+
+    # The jobs process: runs whatever is due, then sleeps until the next one is.
+    def work_jobs(server)
+      Signal.trap("TERM") { exit 0 }
+      server.close # only the workers accept
+      loop do
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        @jobs.each { |job| job.run if job.due <= now }
+        wait = @jobs.map { |job| job.due }.min - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        sleep wait if wait > 0
       end
     end
 

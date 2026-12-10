@@ -36,4 +36,20 @@ class LimitsApp < Road
   end
 end
 
-Road::Server.from_env(LimitsApp.handler).run
+# With JOB_LOG set, two jobs: one appends its process id to that file and then blocks for
+# a while, as a slow HTTP call would; the other always fails.
+class Jobs
+  def self.slow
+    File.open(ENV.fetch("JOB_LOG"), "a") { |f| f.puts Process.pid }
+    sleep 0.6
+  end
+
+  def self.broken = raise(ArgumentError, "broken job")
+end
+
+server = Road::Server.from_env(LimitsApp.handler)
+if ENV["JOB_LOG"]
+  server.every(0.2) { Jobs.slow }
+  server.every(0.2) { Jobs.broken }
+end
+server.run

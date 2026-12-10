@@ -202,6 +202,7 @@ on Spinel, and the table says what Road does instead.
 | Feature | Sinatra | Roda | Road | Notes |
 | --- | --- | --- | --- | --- |
 | Signed cookie sessions | `enable :sessions` | `sessions` plugin | **should** (done) | `require_relative ".../lib/road/session"`, then `sessions secret: ENV.fetch("SESSION_SECRET")` (32 bytes or more; `cookie:`, `max_age:`, `secure:`). `session` is a Hash of String keys and values in one cookie, base64url(JSON) signed with HMAC-SHA256, written only when it changed. Spinel master's own `openssl` and `securerandom` packages link the system libcrypto natively, with no threaded runtime; apps that skip the file link no crypto. Probe: `probes/api/session.rb` |
+| JSON Web Tokens | jwt gem | jwt gem | **must** (`road/jwt`) | HS256 only: `Road::JWT.encode(payload, secret)`, `decode(token, secret)` checks the algorithm, signature, `exp` and `nbf`. Probe: `probes/api/jwt.rb` |
 | CSRF protection | rack-protection | `route_csrf` | **should** (done) | `csrf_protection` makes POST, PUT, PATCH and DELETE carry the session's token (`csrf_tag` in forms, or an `X-CSRF-Token` header), else 403 |
 | Flash messages | sinatra-flash | `flash` | later | After sessions |
 | Static files from `public/` | yes | `public` plugin | **should** (done) | `static "/assets", "public"` (`cache_control:` defaults to an hour) serves regular files with a Content-Type from the extension; `..`, `.`, empty segments and dotfiles are 404s. Files are streamed from disk per request; in production a proxy or CDN usually serves them. Probe: `probes/api/static.rb` |
@@ -214,6 +215,7 @@ on Spinel, and the table says what Road does instead.
 | Feature | Sinatra | Roda | Road | Notes |
 | --- | --- | --- | --- | --- |
 | Streaming / SSE | `stream` | `streaming` | later | The event loop writes whole responses today; SSE needs the loop to keep a connection open and write to it later |
+| Background jobs | gems | gems | **must** (`Road::Server#every`) | `server.every(300) { Payments.refresh }` before `server.run`: one forked process beside the workers, so a job may block. Probe: `probes/server` |
 | WebSockets | extensions | `websockets` | later | Same |
 | Rack middleware (`use`) | yes | yes | never natively | The native server has no Rack env. Filters cover what middleware does in small apps. On CRuby a `config.ru` may still wrap `Road.call` for development tools |
 | Settings (`set :x, 1`, `settings.x`) | yes | `opts` | never | Accessors would be defined at runtime. Use constants and `ENV` |

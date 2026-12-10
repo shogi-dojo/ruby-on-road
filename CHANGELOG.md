@@ -10,6 +10,16 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+### Added
+
+- `server.every(300) { ... }` on `Road::Server` runs a job in one process of its own beside the
+  workers, so it can block without holding up requests. Errors are logged and the job runs again.
+- `road/jwt`: `Road::JWT.encode` and `decode` for HS256 tokens, compatible with ruby-jwt.
+- `road/secure`: `Road.secure_compare`, `base64url` and `unbase64url` without linking openssl
+  (`road/session` still provides them).
+
 ## [0.2.3] - 2026-12-10
 
 ### Fixed
@@ -112,7 +122,8 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
 - Verified on Spinel `300660eb1`.
 
-[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.0...v0.2.1
