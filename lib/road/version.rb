@@ -8,5 +8,5 @@ class Road
   VERSION = "0.3.1"
   # The Spinel revision this release is verified on: bin/probe tests against it and
   # bin/road-build refuses any other.
-  SPINEL = "901924b6dc7af77c8e3fed588cbdd4c1de991bb8"
+  SPINEL = "0cc25cc172d0d9f6296f3ea97ae0b4e66f0bb104"
 end
