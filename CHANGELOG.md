@@ -10,7 +10,7 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
-## [0.2.3] - 2026-12-09
+## [0.2.3] - 2026-12-10
 
 ### Fixed
 
