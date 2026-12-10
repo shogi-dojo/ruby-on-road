@@ -10,6 +10,13 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-10
+
+### Fixed
+
+- `log_requests` flushes each line. A native binary block-buffers stdout into a pipe, so under
+  journald or `podman logs` the lines appeared only when the buffer filled or the process exited.
+
 ## [0.2.2] - 2026-12-09
 
 ### Changed
@@ -105,7 +112,8 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
 - Verified on Spinel `300660eb1`.
 
-[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.1.0...v0.2.0

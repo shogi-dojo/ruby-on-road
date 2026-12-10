@@ -940,11 +940,14 @@ end
       clock ? clock.call : Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
-    # One line per request on stdout: "GET /posts/1 200 0.215ms". The duration is
+    # One line per request on stdout, flushed: "GET /posts/1 200 0.215ms". The duration is
     # whole microseconds, printed as milliseconds with three decimals.
     def log(req, res, start)
       us = ((now - start) * 1_000_000).round
       $stdout.puts "#{req.method} #{req.path} #{res.status} #{us / 1000}.#{(us % 1000).to_s.rjust(3, "0")}ms"
+      # A native binary block-buffers stdout into a pipe (journald, podman logs): without the
+      # flush, lines show up only when the buffer fills or the process exits.
+      $stdout.flush
     end
 
     # Before filters, then the route, 405 or 404. halt stops here; an error answers 500
