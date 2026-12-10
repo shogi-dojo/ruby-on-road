@@ -10,6 +10,14 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Added
+
+- `server.every(300) { ... }` on `Road::Server` runs a job in one process of its own beside the
+  workers, so it can block without holding up requests. Errors are logged and the job runs again.
+- `road/jwt`: `Road::JWT.encode` and `decode` for HS256 tokens, compatible with ruby-jwt.
+- `road/secure`: `Road.secure_compare`, `base64url` and `unbase64url` without linking openssl
+  (`road/session` still provides them).
+
 ## [0.2.3] - 2026-12-10
 
 ### Fixed

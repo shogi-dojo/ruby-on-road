@@ -29,34 +29,11 @@ require "json"
 require "openssl"
 require "securerandom"
 require_relative "../road"
+require_relative "secure"
 
 class Road
   CSRF_FIELD = "_csrf" # form field, and the session key holding the token
   SAFE_METHODS = ["GET", "HEAD", "OPTIONS"].freeze
-
-  # Equal Strings, compared in time that depends on the length only.
-  def self.secure_compare(a, b)
-    return false unless a.bytesize == b.bytesize
-    diff = 0
-    i = 0
-    n = a.bytesize
-    while i < n
-      diff |= a.getbyte(i) ^ b.getbyte(i)
-      i += 1
-    end
-    diff == 0
-  end
-
-  def self.base64url(bytes) = [bytes].pack("m0").tr("+/", "-_").delete("=")
-
-  def self.unbase64url(str)
-    return nil unless str.match?(/\A[A-Za-z0-9_-]*\z/)
-    padded = str.tr("-_", "+/")
-    padded += "=" * ((4 - padded.length % 4) % 4)
-    padded.unpack1("m0")
-  rescue ArgumentError
-    nil
-  end
 
   class SignedCookies < SessionStore
     LIMIT = 4000 # bytes of cookie value

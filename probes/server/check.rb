@@ -75,6 +75,37 @@ def run_checks(command)
   check "killed worker", replaced_worker(pid)
   stop(pid, "sigterm with 2 workers")
   big_files(command)
+  jobs(command)
+end
+
+# Jobs run in one process of their own: again after an error, beside requests, and in a
+# new process when that one is killed.
+def jobs(command)
+  log = File.join(SAVE_DIR, "jobs.log")
+  File.delete(log) if File.exist?(log)
+  runs = -> { File.exist?(log) ? File.readlines(log, chomp: true) : [] }
+  wait_for = lambda do |timeout, &done|
+    deadline = now + timeout
+    sleep 0.05 until done.call || now > deadline
+    done.call
+  end
+  pid = start(command, 2, "JOB_LOG" => log)
+  check "job ran three times", wait_for.call(6) { runs.call.size >= 3 }
+  check "in one process", runs.call.uniq.size
+  slowest = Array.new(20) do
+    started = now
+    exchange("GET /hello/A HTTP/1.1\r\nConnection: close\r\n\r\n")
+    sleep 0.03
+    now - started
+  end.max
+  check "requests do not wait for a job", slowest < 0.4
+  victim = runs.call.last.to_i
+  Process.kill("KILL", victim)
+  check "killed jobs process is replaced", wait_for.call(6) { runs.call.last.to_i != victim }
+  stop(pid, "sigterm with jobs")
+  left = runs.call.size
+  sleep 1
+  check "no job after sigterm", runs.call.size == left
 end
 
 # A multipart upload: one note field and one file of size pseudo-random bytes.
