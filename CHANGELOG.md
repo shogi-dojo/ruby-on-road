@@ -10,8 +10,6 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
-## [0.3.2] - 2026-12-11
-
 ### Added
 
 - `road-build --gem NAME` compiles another gem of the app's bundle in.
@@ -21,6 +19,17 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 - Path parameters and `*splat` are percent-decoded: `/kanji/:character` got `%E6%97%A5` instead of
   日. `+` stays a plus, as in any path.
 - Under a Rack server a query value without escapes is UTF-8, not bytes, like every other one.
+
+### Changed
+
+- `Road::SPINEL` uses the compiler fixes needed by the native Jibiki build.
+
+## [0.3.2] - 2026-12-11
+
+### Changed
+
+- `Road::SPINEL` moves to shogi-dojo/spinel `c12e1d7d8`, the tip of our fork, whose code is now the same as upstream
+  `4c80f438f`: all our fixes are upstream. Build Spinel from that commit; `road-build` refuses another.
 
 ## [0.3.1] - 2026-12-10
 
