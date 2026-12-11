@@ -147,9 +147,18 @@ class Road
 
   # Decodes "+" and "%XX" (query and form encoding) into a UTF-8 String.
   def self.unescape(str)
-    return str unless str.include?("%") || str.include?("+")
+    return utf8(str) unless str.include?("%") || str.include?("+")
     str.b.tr("+", " ").gsub(/%\h\h/) { |escape| escape[1, 2].hex.chr }.force_encoding(Encoding::UTF_8)
   end
+
+  # Decodes the "%XX" of a path parameter into a UTF-8 String. In a path "+" is itself.
+  def self.unescape_path(str)
+    return utf8(str) unless str.include?("%")
+    str.b.gsub(/%\h\h/) { |escape| escape[1, 2].hex.chr }.force_encoding(Encoding::UTF_8)
+  end
+
+  # str as UTF-8: a Rack server hands over the path and the query as bytes.
+  def self.utf8(str) = str.encoding == Encoding::UTF_8 ? str : str.dup.force_encoding(Encoding::UTF_8)
 
   # Parses "a=1&b=two+words" into {"a" => "1", "b" => "two words"}. A key without "="
   # maps to "", and a later duplicate wins.
@@ -1045,7 +1054,7 @@ end
         values.pop
       end
       if node.param_child && !segment.empty?
-        values << segment
+        values << Road.unescape_path(segment)
         found = match(node.param_child, segments, i + 1, values)
         return found if found
         values.pop
@@ -1056,7 +1065,7 @@ end
     def splat(node, segments, i, values)
       rest = node.splat_child
       return nil unless rest&.routes?
-      values << segments[i..].join("/")
+      values << Road.unescape_path(segments[i..].join("/"))
       rest
     end
   end

@@ -146,6 +146,10 @@ show_serve("tree GET /hello/Ada/ (trailing slash 404)", "GET", "/hello/Ada/")
 show_serve("tree GET /files/latest (static over splat)", "GET", "/files/latest")
 show_serve("tree GET /files/a/b/c.txt (splat)", "GET", "/files/a/b/c.txt")
 show_serve("tree GET /files/ (empty splat)", "GET", "/files/")
+show_serve("tree GET /hello/%E6%97%A5 (param decoded)", "GET", "/hello/%E6%97%A5%20a+b%2Fc")
+show_serve("tree GET /files/%E6%97%A5/b%20c (splat decoded)", "GET", "/files/%E6%97%A5/b%20c")
+show_rack("rack GET bytes", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/hello/%D1%97".b, "QUERY_STRING" => "".b})
+show_rack("rack GET query bytes", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/greet".b, "QUERY_STRING" => "greeting=Hey&name=Ada".b})
 show_rack("rack 5 params", {"REQUEST_METHOD" => "GET", "PATH_INFO" => "/org/g/team/t/repo/r/pr/9/file/a.rb", "QUERY_STRING" => ""})
 
 # Percent-encoded UTF-8 decodes to valid UTF-8 that joins with UTF-8 literals.
