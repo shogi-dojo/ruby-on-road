@@ -10,6 +10,11 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Changed
+
+- `Road::SPINEL` moves to shogi-dojo/spinel `c12e1d7d8`, the tip of our fork, whose code is now the same as upstream
+  `4c80f438f`: all our fixes are upstream. Build Spinel from that commit; `road-build` refuses another.
+
 ## [0.3.1] - 2026-12-10
 
 ### Changed
