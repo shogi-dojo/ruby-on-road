@@ -10,6 +10,13 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-11
+
+### Changed
+
+- `Road::SPINEL` moves to shogi-dojo/spinel `c12e1d7d8`, the tip of our fork, whose code is now the same as upstream
+  `4c80f438f`: all our fixes are upstream. Build Spinel from that commit; `road-build` refuses another.
+
 ## [0.3.1] - 2026-12-10
 
 ### Changed
@@ -131,7 +138,8 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
 - Verified on Spinel `300660eb1`.
 
-[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.2.2...v0.2.3
