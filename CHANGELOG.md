@@ -10,6 +10,16 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Added
+
+- `road-build --gem NAME` compiles another gem of the app's bundle in.
+
+### Fixed
+
+- Path parameters and `*splat` are percent-decoded: `/kanji/:character` got `%E6%97%A5` instead of
+  日. `+` stays a plus, as in any path.
+- Under a Rack server a query value without escapes is UTF-8, not bytes, like every other one.
+
 ## [0.3.1] - 2026-12-10
 
 ### Changed
