@@ -634,9 +634,18 @@ end
       self
     end
 
-    # Adds a set-cookie line. The value is percent-encoded; same_site nil omits it.
-    def set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)
+    COOKIE_DOMAIN = /\A\.?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z/
+
+    # The value is percent-encoded. A nil domain keeps the cookie host-only.
+    def set_cookie(name, value, path: "/", domain: nil, max_age: nil, http_only: true, same_site: "Lax", secure: false)
       line = +"#{Response.header_safe(name)}=#{Road.escape(value)}; Path=#{Response.header_safe(path)}"
+      unless domain.nil?
+        unless domain.is_a?(String) && domain.bytesize <= (domain.start_with?(".") ? 254 : 253) &&
+               COOKIE_DOMAIN.match?(domain)
+          raise ArgumentError, "invalid cookie domain"
+        end
+        line << "; Domain=#{domain}"
+      end
       line << "; Max-Age=#{max_age}" if max_age
       line << "; HttpOnly" if http_only
       line << "; SameSite=#{Response.header_safe(same_site)}" if same_site
@@ -645,8 +654,9 @@ end
       nil
     end
 
-    def delete_cookie(name, path: "/")
-      set_cookie(name, "", path: path, max_age: 0)
+    def delete_cookie(name, path: "/", domain: nil, http_only: true, same_site: "Lax", secure: false)
+      set_cookie(name, "", path: path, domain: domain, max_age: 0,
+                          http_only: http_only, same_site: same_site, secure: secure)
     end
 
     # The set-cookie lines, in the order added.
@@ -1243,12 +1253,15 @@ end
     def content_type(type) = CURRENT.res["content-type"] = type
     def set_header(name, value) = CURRENT.res[name] = value
 
-    def set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)
-      CURRENT.res.set_cookie(name, value, path: path, max_age: max_age, http_only: http_only,
-                                          same_site: same_site, secure: secure)
+    def set_cookie(name, value, path: "/", domain: nil, max_age: nil, http_only: true, same_site: "Lax", secure: false)
+      CURRENT.res.set_cookie(name, value, path: path, domain: domain, max_age: max_age,
+                                          http_only: http_only, same_site: same_site, secure: secure)
     end
 
-    def delete_cookie(name, path: "/") = CURRENT.res.delete_cookie(name, path: path)
+    def delete_cookie(name, path: "/", domain: nil, http_only: true, same_site: "Lax", secure: false)
+      CURRENT.res.delete_cookie(name, path: path, domain: domain,
+                                      http_only: http_only, same_site: same_site, secure: secure)
+    end
 
     # Stopping early: the response is sent as it stands, after filters still run.
     def halt(status = nil, body = nil) = raise(Halt.new(status, body))
