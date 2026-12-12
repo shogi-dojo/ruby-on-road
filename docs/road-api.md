@@ -133,13 +133,28 @@ Unknown paths answer 404. A known path with another method answers 405 with `All
 | `json(value)` | A String is sent as encoded JSON; a Hash or Array is encoded with `JSON.generate` |
 | `status(code)` | Sets the status |
 | `content_type(type)`, `set_header(name, value)` | Response headers (names are lowercased) |
-| `set_cookie(name, value, path: "/", max_age: nil, http_only: true, same_site: "Lax", secure: false)` | Adds a `set-cookie` line; the value is percent-encoded |
-| `delete_cookie(name, path: "/")` | Expires a cookie |
+| `set_cookie(name, value, path: "/", domain: nil, max_age: nil, http_only: true, same_site: "Lax", secure: false)` | Adds a `set-cookie` line; the value is percent-encoded |
+| `delete_cookie(name, path: "/", domain: nil, http_only: true, same_site: "Lax", secure: false)` | Expires a cookie with `Max-Age=0` |
 | `halt(status = nil, body = nil)` | Stops the route or filter at once; the response is sent as it stands (after filters still run). A Hash or Array body is sent as JSON (`halt 404, {error: "not_found"}`) |
 | A route block returning a Hash or Array | Sent as JSON when the block wrote no body, like Roda's `json` plugin; also for `not_found` and `error` blocks. Other return values are ignored. Probe: `probes/api/returns.rb` |
 | `redirect(location, status = 302)` | Sets `location` and halts |
 | `not_found!` | Halts into the `not_found` handler |
 | `res` | The `Road::Response` itself |
+
+A nil domain omits the Domain attribute and keeps the cookie host-only. To share a session
+across subdomains, pass a configured domain explicitly, with an optional leading dot.
+Pass the same domain and path when deleting the cookie. Road validates the domain's syntax
+before adding a header and uses `Max-Age=0` for deletion. Apps that previously sent a past
+`Expires` date should account for that difference. Both helpers are also available on `res`.
+
+```ruby
+domain = ENV.fetch("SESSION_COOKIE_DOMAIN", "").strip
+domain = nil if domain.empty?
+set_cookie "session", token, domain: domain, secure: true
+set_cookie "callback", state, path: "/auth", secure: true
+# On logout
+delete_cookie "session", domain: domain, secure: true
+```
 
 `halt` and `redirect` are exceptions (`Road::Halt < Exception`, so `rescue => e` in app
 code does not swallow them). They cost an exception only on the requests that use them.

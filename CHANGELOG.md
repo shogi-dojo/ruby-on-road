@@ -10,6 +10,10 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Added
+
+- Set and delete cookies on an explicit shared domain. Cookie deletion accepts the same security attributes as setting a cookie.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
