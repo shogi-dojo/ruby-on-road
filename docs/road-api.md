@@ -331,3 +331,39 @@ Require `road/nested_params` and call `Road::NestedParams.parse(encoded)` for
 URL-encoded bracket fields such as `answer[name]=A&choices[]=red&choices[]=blue`.
 Malformed keys, conflicting shapes and oversized field counts raise
 `Road::NestedParams::Invalid`. The regular request helpers provide flat form fields.
+
+## Typed query and form parameters
+
+Require `road/typed_params` to read integers or booleans from an explicit
+parameter hash. Use `req.query` for query fields, `req.form` for URL-encoded form
+fields, or `params` for Road's usual merge. In the merged hash path captures win
+over form fields, which win over query fields. Within each source the last
+duplicate wins. The reader leaves the hash and its values unchanged.
+
+```ruby
+require "road/typed_params"
+
+class Matches < Road
+  post "/matches" do
+    save_match
+  end
+
+  def self.save_match
+    input = Road::TypedParams.new(req.form)
+    duration = input.integer("duration", default: 30, min: 0, max: 120)
+    ranked = input.boolean("ranked", default: false)
+    json({"duration" => duration, "ranked" => ranked})
+  rescue Road::TypedParams::Invalid => error
+    status 422
+    json({"invalid_field" => error.field})
+  end
+end
+```
+
+A missing key returns its `default:` (nil by default). A present value must be
+a string. Integers accept only ASCII decimal digits with an optional leading
+sign, in the inclusive range −999999999999999999 to 999999999999999999. Leading
+zeroes are allowed. `min:` and `max:` optionally narrow the range and include
+their endpoints. Booleans accept exactly `"true"`, `"false"`, `"1"`, and `"0"`.
+An invalid value raises `Road::TypedParams::Invalid`. The exception exposes the
+field name through `field` and omits the raw value from its message.
