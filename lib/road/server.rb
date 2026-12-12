@@ -26,6 +26,8 @@ require "socket"
 require_relative "../road"
 require_relative "transport"
 
+require_relative "websocket"
+
 class Road
   class Server
     BAD_REQUEST = "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
@@ -62,6 +64,8 @@ class Road
       @max_body = max_body
       @spool_at = spool_at
       @jobs = []
+      @websockets = {}
+      @upgrade = nil
       @spools = {} # fd => Spool, for bodies still arriving
       @file = nil  # set by drain when a response's file must be streamed next
     end
@@ -177,6 +181,8 @@ class Road
         buf = buf.byteslice(body_start + length, buf.bytesize)
         @handler.respond(method, target, headers, body, out, nil)
         @file = @handler.file_to_send
+        @upgrade = @handler.upgrade_to if @handler.respond_to?(:upgrade_to)
+        return buf if @upgrade
         return nil if Server.close_requested?(headers)
         return buf if @file
       end
@@ -198,7 +204,21 @@ class Road
         out = +""
         rest = drain(fd, rest, out)
       end
+      upgrade = @upgrade
+      @upgrade = nil
+      if ok && upgrade
+        socket = WebSocket::Connection.new(net, fd, upgrade)
+        @websockets[fd] = socket
+        socket.open
+        socket.receive(rest) if rest && !rest.empty?
+        return socket.closed? ? nil : ""
+      end
       ok ? rest : nil
+    rescue StandardError => error
+      raise error unless @websockets.key?(fd)
+
+      warn "websocket: #{error.class}: #{error.message}"
+      nil
     end
 
     # Sends the file at path a chunk at a time. False when the client went away.
@@ -258,7 +278,11 @@ class Road
           rest = nil
           if chunk
             pending = bufs[fd]
-            rest = serve_bytes(net, fd, pending.empty? ? chunk : pending + chunk)
+            if @websockets.key?(fd)
+              rest = websocket_bytes(@websockets[fd], chunk)
+            else
+              rest = serve_bytes(net, fd, pending.empty? ? chunk : pending + chunk)
+            end
           end
           if rest.nil?
             close_conn(net, bufs, seen, fd)
@@ -271,18 +295,37 @@ class Road
       end
     end
 
+    def websocket_bytes(socket, chunk)
+      socket.receive(chunk)
+      socket.closed? ? nil : ""
+    rescue StandardError => error
+      warn "websocket: #{error.class}: #{error.message}"
+      nil
+    end
+
     def close_conn(net, bufs, seen, fd)
+      socket = @websockets.delete(fd)
       spool = @spools.delete(fd)
       spool&.discard
       bufs.delete(fd)
       seen.delete(fd)
       net.close(fd)
+      socket&.disconnected
+    rescue StandardError => error
+      warn "websocket close: #{error.class}: #{error.message}"
     end
 
     # Closes every client connection idle for at least @idle_timeout seconds.
     def sweep_idle(net, bufs, seen, now)
       idle = []
-      seen.each { |fd, last| idle << fd if now - last >= @idle_timeout }
+      seen.each do |fd, last|
+        socket = @websockets[fd]
+        if socket
+          idle << fd if socket.expired?(now, last)
+        else
+          idle << fd if now - last >= @idle_timeout
+        end
+      end
       idle.each { |fd| close_conn(net, bufs, seen, fd) }
     end
 

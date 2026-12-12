@@ -10,6 +10,11 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+### Added
+
+- Serve WebSocket routes from the native Road server.
+- Parse nested form and query parameters and accept additional native build inputs.
+
 ## [0.3.3] - 2026-12-11
 
 ### Added
