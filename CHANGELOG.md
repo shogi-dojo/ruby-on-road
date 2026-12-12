@@ -10,6 +10,8 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-12
+
 ### Added
 
 - Set and delete cookies on an explicit shared domain. Cookie deletion accepts the same security attributes as setting a cookie.
@@ -168,7 +170,8 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
 - Verified on Spinel `300660eb1`.
 
-[Unreleased]: https://github.com/shogi-dojo/road/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/shogi-dojo/road/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/shogi-dojo/road/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/shogi-dojo/road/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/shogi-dojo/road/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/shogi-dojo/road/compare/v0.3.1...v0.3.2
