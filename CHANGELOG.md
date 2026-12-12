@@ -15,6 +15,7 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 - Set and delete cookies on an explicit shared domain. Cookie deletion accepts the same security attributes as setting a cookie.
 - `road/testing` provides an in-process HTTP test client with the same request and response API on CRuby and Spinel.
 - Add opt-in integer and boolean readers for query and form parameters.
+- Add opt-in ETags and conditional GET and HEAD responses.
 
 ## [0.4.0] - 2026-12-12
 

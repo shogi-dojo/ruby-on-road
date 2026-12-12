@@ -367,3 +367,49 @@ zeroes are allowed. `min:` and `max:` optionally narrow the range and include
 their endpoints. Booleans accept exactly `"true"`, `"false"`, `"1"`, and `"0"`.
 An invalid value raises `Road::TypedParams::Invalid`. The exception exposes the
 field name through `field` and omits the raw value from its message.
+
+## Conditional GET and HEAD
+
+Require `road/conditional_get` to enable `etag(tag, weak: false)`. Call it in a
+GET or HEAD route after checking authorization and confirming the selected
+representation exists. Set cache metadata before the call and render after it.
+
+```ruby
+require "road/conditional_get"
+
+class Items < Road
+  get "/items/:id(int)" do |id|
+    show_item(id)
+  end
+
+  def self.show_item(id)
+    item = find_item(id)
+    not_found! unless item
+    halt 403 unless allowed_to_read?(item)
+
+    variant = header("accept") == "text/plain" ? "text" : "json"
+    set_header "cache-control", "private, max-age=0"
+    set_header "vary", "accept"
+    etag "item-#{id}-#{item.revision}-#{variant}-render1"
+
+    if variant == "text"
+      text item.title
+    else
+      json({"id" => id, "title" => item.title})
+    end
+  end
+end
+```
+
+Supply an unquoted string. Road quotes it and adds the `W/` prefix when
+`weak: true`. Invalid tag bytes such as whitespace, control characters and
+double quotes raise `ArgumentError`, as does calling the helper for methods
+other than GET or HEAD. For a strong tag, choose a key that changes when the
+response bytes change. Include any relevant representation variant, such as
+format or language, and change the render version when serialization changes.
+
+On a 200 response, a matching `If-None-Match` halts the route with 304. Road
+uses weak comparison, accepts tag lists and the `*` wildcard, and ignores
+malformed values. A 304 keeps the ETag and cache metadata, with an empty body
+and no Content-Length. This helper handles application-provided validators
+and `If-None-Match` only. See [RFC 9110 §13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2).
