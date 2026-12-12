@@ -10,9 +10,9 @@ Gem::Specification.new do |s|
                   "executable with Spinel (bin/road-build). Road::SQLite needs the spin-off gem."
   s.authors = ["Ruby on Road contributors"]
   s.license = "MIT"
-  s.homepage = "https://github.com/shogi-dojo/ruby-on-road"
-  s.metadata = {"changelog_uri" => "https://github.com/shogi-dojo/ruby-on-road/blob/main/CHANGELOG.md",
-                "source_code_uri" => "https://github.com/shogi-dojo/ruby-on-road"}
+  s.homepage = "https://github.com/shogi-dojo/road"
+  s.metadata = {"changelog_uri" => "https://github.com/shogi-dojo/road/blob/main/CHANGELOG.md",
+                "source_code_uri" => "https://github.com/shogi-dojo/road"}
   s.files = Dir["lib/**/*.rb"] + ["bin/road-build", "README.md", "CHANGELOG.md", "LICENSE"]
   s.bindir = "bin"
   s.executables = ["road-build"]
