@@ -159,6 +159,54 @@ delete_cookie "session", domain: domain, secure: true
 `halt` and `redirect` are exceptions (`Road::Halt < Exception`, so `rescue => e` in app
 code does not swallow them). They cost an exception only on the requests that use them.
 
+## Testing routes in process
+
+`require "road/testing"` loads a small test client that works on CRuby and in a native
+Spinel probe. It exercises the app through `App.serve` without opening a socket.
+
+```ruby
+require "road/testing"
+
+class Notes < Road
+  NOTES = []
+
+  post "/notes" do
+    note = json_body.fetch("note")
+    NOTES << note
+    status 201
+    {"note" => note}
+  end
+
+  get "/notes" do
+    {"notes" => NOTES}
+  end
+end
+
+client = Road::Testing::Client.new(Notes)
+created = client.request("POST", "/notes",
+                         headers: {"Content-Type" => "application/json"},
+                         body: '{"note":"Check the migration"}')
+listed = client.get("/notes")
+
+raise "expected to create the note" unless created.status == 201
+raise "expected the note in the list" unless listed.body == '{"notes":["Check the migration"]}'.b
+```
+
+Pass an uppercase HTTP verb, a path with an optional query string, and String
+header names and values. Supply a `Cookie` header explicitly when a request
+needs one. The client returns redirects as responses.
+
+Each result includes an integer `status` and a `body` with the raw bytes.
+`header(name)` returns the first value or `nil`. `header_values(name)` returns
+all values in wire order or an empty array. Both methods ignore header name case.
+Repeated headers such as `Set-Cookie` stay separate. Results are independent
+across requests. Streamed file responses and protocol upgrades raise
+`Road::Testing::UnsupportedResponse`.
+
+Run a probe under CRuby and compile the same file with Spinel's
+`--strict-require` option. See [the client probe](../probes/api/test_client.rb) for
+query decoding, explicit cookies, HEAD, and method errors.
+
 ## Inventory: Sinatra and Roda against Road
 
 Classification: **must** is implemented now; **should** is next, in the planned order;
