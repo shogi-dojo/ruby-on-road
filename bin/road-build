@@ -28,6 +28,7 @@ begin
 rescue Gem::MissingSpecError
   nil # no spin-off in this bundle: road/sqlite will not resolve, the rest of Road does
 end
+load_roots = []
 spinel = Pathname(ENV.fetch("SPINEL_ROOT", (ROOT.parent / "spinel").to_s)).expand_path
 OptionParser.new do |o|
   o.banner = "usage: road-build ENTRY.rb -o OUTPUT [--gem NAME]... [-I DIR]... [--timeout SECONDS]"
@@ -37,7 +38,7 @@ OptionParser.new do |o|
   rescue Gem::MissingSpecError
     abort "no gem #{v} in this bundle"
   end
-  o.on("-I DIR", "add a search root for require \"name\"") { |v| includes << File.expand_path(v) }
+  o.on("-I DIR", "prepend a search root for require \"name\"") { |v| load_roots << File.expand_path(v) }
   o.on("--timeout SECONDS", Integer, "compile budget (default #{BUDGET}, as bin/probe)") { |v| timeout = v }
 end.parse!
 entry = ARGV.shift
@@ -53,7 +54,7 @@ abort "Rebuild #{spinel}/bin/spinel from the checkout at #{REV[0, 9]} (it report
 out.dirname.mkpath
 tmp = Pathname("#{out}.new")
 start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-flags = includes.uniq.flat_map { |dir| ["-I", dir] }
+flags = (load_roots + includes).uniq.flat_map { |dir| ["-I", dir] }
 pid = Process.spawn((spinel / "bin/spinel").to_s, "--strict-require", *flags, entry.to_s, "-o", tmp.to_s,
                     pgroup: true)
 status = nil

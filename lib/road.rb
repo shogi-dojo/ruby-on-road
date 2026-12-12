@@ -17,6 +17,7 @@ require_relative "road/version"
 # adapter for CRuby; Road::Server (lib/road/server.rb) serves the native binary.
 class Road
   STATUS_TEXT = {
+    101 => "Switching Protocols",
     200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 205 => "Reset Content",
     301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
     307 => "Temporary Redirect", 308 => "Permanent Redirect",
@@ -27,7 +28,7 @@ class Road
     500 => "Internal Server Error", 502 => "Bad Gateway", 503 => "Service Unavailable"
   }.freeze
   STATUS_LINES = STATUS_TEXT.to_h { |code, text| [code, "HTTP/1.1 #{code} #{text}\r\n"] }.freeze
-  NO_BODY = [204, 205, 304].freeze
+  NO_BODY = [101, 204, 205, 304].freeze
   HTML_ESCAPES = {"&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&#39;"}.freeze
   HTML_SPECIAL = /[&<>"']/
   MIME_TYPES = {
@@ -611,7 +612,7 @@ end
   end
 
   class Response
-    attr_accessor :status
+    attr_accessor :status, :upgrade
     attr_reader :headers, :body, :file_path
 
     def initialize
@@ -624,6 +625,7 @@ end
 
     def reset
       @status = 200
+      @upgrade = nil
       @body = ""
       @file_path = nil
       @file_size = 0
@@ -863,6 +865,7 @@ end
       @error = []
       @store = NO_SESSIONS # replaced by sessions
       @file_to_send = nil
+      @upgrade_to = nil
       @default_headers = {} # lowercase name => value, set on every response first
       @log_requests = false
       @clock = nil # a block returning seconds as a Float; nil means the monotonic clock
@@ -900,6 +903,8 @@ end
       req = @req.reset(method, path, query, head, body, nil, body_path)
       res = dispatch(req, @res.reset)
       res.write_to(out, method == "HEAD")
+      @upgrade_to = res.upgrade if res.status == 101
+      @upgrade_to = nil unless res.status == 101
       file = res.file_path
       @file_to_send = method == "HEAD" || NO_BODY.include?(res.status) ? nil : file
       req.cleanup
@@ -914,6 +919,7 @@ end
 
     # After respond: the file the server must stream after the head, or nil.
     def file_to_send = @file_to_send
+    def upgrade_to = @upgrade_to
 
     # The Rack entry, for CRuby servers.
     def call(env)

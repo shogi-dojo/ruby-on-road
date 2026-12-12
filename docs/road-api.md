@@ -254,3 +254,17 @@ are added at boot. Per request, the new API adds two writes (the context), and o
 empty-array check each for before and after filters. [benchmarks.md](benchmarks.md)
 measures it against `main` (no measurable change) and against Rails, Sinatra, Hanami
 and Roda.
+
+## WebSockets and nested form fields
+
+A Road native server can upgrade a GET route by calling `websocket(handler)` after
+authorization. A handler receives `opened(socket)`, `received(socket, data)`, and
+`closed(socket)`. Send text with `socket.send_text(string)` or bytes with
+`socket.send_binary(string)`. Upgraded connections are owned by the server loop,
+which handles masking, fragmentation and ping/pong. In-memory room state belongs to
+one worker. Applications that share rooms across workers need a shared back end.
+
+Require `road/nested_params` and call `Road::NestedParams.parse(encoded)` for
+URL-encoded bracket fields such as `answer[name]=A&choices[]=red&choices[]=blue`.
+Malformed keys, conflicting shapes and oversized field counts raise
+`Road::NestedParams::Invalid`. The regular request helpers provide flat form fields.

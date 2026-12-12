@@ -10,6 +10,13 @@ release (see [DEVELOPING.md](DEVELOPING.md#versioning-and-releases)), and `bin/p
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Serve WebSocket routes from the native Road server.
+- Parse nested form and query parameters and accept additional native build inputs.
+
 ## [0.3.3] - 2026-12-11
 
 ### Added
@@ -154,7 +161,8 @@ First server PoC (milestone M0, [docs/server-poc.md](docs/server-poc.md)).
 - Board example app, k6 load kit, guarded staging deploy and the temporary VPS tooling.
 - Verified on Spinel `300660eb1`.
 
-[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/shogi-dojo/ruby-on-road/compare/v0.3.0...v0.3.1
